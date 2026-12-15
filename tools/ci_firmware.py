@@ -87,7 +87,7 @@ def main():
         name = patch.name
         if 'simplefb' in name:
             simplefb_patches.append(patch)
-        elif 'unixnu-menu-tools' in name:
+        elif 'unixnu-menu-tools' in name or 'unixnu-skip-second-menu' in name:
             framework_patches.append(patch)
         elif 'darwinboot' in name:
             darwinboot_patches.append(patch)
