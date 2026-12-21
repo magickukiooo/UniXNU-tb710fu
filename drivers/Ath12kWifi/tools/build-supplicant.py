@@ -63,13 +63,13 @@ if args.target in ("ios", "macos"):
             for goal in ("build_generated", "libcrypto.a"):
                 subprocess.run(["make", "-s", f"-j{args.jobs}", "CNF_CFLAGS=-arch arm64e",
                                 goal], cwd=source, env=env, check=True)
-            subprocess.run(["lipo", "-verify_arch", "arm64e", source / lib.name], check=True)
+            subprocess.run(["lipo", str(source / lib.name), "-verify_arch", "arm64e"], check=True)
             stage = base / "static"
             stage.mkdir()
             shutil.copytree(source / "include/openssl", stage / "include/openssl")
             shutil.copyfile(source / lib.name, stage / lib.name)
             stage.rename(crypto)
-    subprocess.run(["lipo", "-verify_arch", "arm64e", lib], check=True)
+    subprocess.run(["lipo", str(lib), "-verify_arch", "arm64e"], check=True)
     flags.append("-I" + str(crypto / "include"))
     link.append("-L" + str(crypto))
     crypto_sha = hashlib.sha256(lib.read_bytes()).hexdigest()
