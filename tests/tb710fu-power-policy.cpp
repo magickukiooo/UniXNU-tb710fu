@@ -18,29 +18,6 @@ int main() {
     const auto automatic = gpuTiming(Balanced, true, true, false);
     const auto saving = gpuTiming(Saver, true, true, false);
     const auto fast = gpuTiming(Performance, true, true, false);
-
-    // Dynamic SM8650Q-AB MPIDR -> EPSS domain mapping across both 8 GB and 12 GB binnings.
-    const uint32_t mpidr8gb[6] = {0x000, 0x300, 0x400, 0x500, 0x600, 0x700};
-    const int expect8gb[6] = {0, 3, 3, 1, 1, 2};
-    for (unsigned i = 0; i < 6; ++i) assert(sm8650DomainForMpidr(mpidr8gb[i]) == expect8gb[i]);
-    const uint32_t mpidr12gb[6] = {0x000, 0x200, 0x300, 0x400, 0x600, 0x700};
-    const int expect12gb[6] = {0, 3, 3, 3, 1, 2};
-    for (unsigned i = 0; i < 6; ++i) assert(sm8650DomainForMpidr(mpidr12gb[i]) == expect12gb[i]);
-    assert(sm8650DomainForMpidr(0x100) == 0 && sm8650DomainForMpidr(0x800) == -1);
-
-    // Power-mode-aware thermal policies must preserve strict Saver < Balanced < Performance ordering
-    // and keep the 93.5 C emergency floor invariant across all modes.
-    const auto &tSaver = thermalPolicy(Saver);
-    const auto &tBal = thermalPolicy(Balanced);
-    const auto &tPerf = thermalPolicy(Performance);
-    assert(tSaver.gpuSoftTemp < tBal.gpuSoftTemp && tBal.gpuSoftTemp < tPerf.gpuSoftTemp);
-    assert(tSaver.gpuCoolTemp < tBal.gpuCoolTemp && tBal.gpuCoolTemp < tPerf.gpuCoolTemp);
-    assert(tSaver.gpuResumeTemp < tBal.gpuResumeTemp && tBal.gpuResumeTemp < tPerf.gpuResumeTemp);
-    assert(tSaver.gpuCoolCap < tBal.gpuCoolCap && tBal.gpuCoolCap < tPerf.gpuCoolCap);
-    assert(tSaver.cpuWarmTemp < tBal.cpuWarmTemp && tBal.cpuWarmTemp < tPerf.cpuWarmTemp);
-    assert(tSaver.cpuHotTemp < tBal.cpuHotTemp && tBal.cpuHotTemp < tPerf.cpuHotTemp);
-    assert(tSaver.gpuHardCoolTemp == 935 && tBal.gpuHardCoolTemp == 935 && tPerf.gpuHardCoolTemp == 935);
-    assert(&thermalPolicy(99) == &tBal);
     assert(saving.idleFloor == 1 && automatic.idleFloor == 1 && fast.idleFloor == 3);
     assert(saving.touchNs < automatic.touchNs && automatic.touchNs < fast.touchNs);
     assert(saving.highRateNs < automatic.highRateNs && automatic.highRateNs < fast.highRateNs);

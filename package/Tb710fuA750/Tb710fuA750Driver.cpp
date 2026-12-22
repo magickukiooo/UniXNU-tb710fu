@@ -1799,14 +1799,12 @@ void dcvsWorker(void *, wait_result_t)
         const uint64_t busyNs = uint64_t(uint32_t(ticks - prev)) * 625u / 12u;
         prev = ticks;
         prevTime = now;
-        const int mode = tb710fu_power_mode();
-        const auto &thermalPol = TbPower::thermalPolicy(mode);
-        const int kSoftTemp = thermalPol.gpuSoftTemp;
-        const int kCoolTemp = thermalPol.gpuCoolTemp;
-        const int kHardCoolTemp = thermalPol.gpuHardCoolTemp;
-        const int kResumeTemp = thermalPol.gpuResumeTemp;
-        /* Sample all 8 TSENS registers every ~48 ms below soft taper approach, or
-         * every tick once approaching thermal taper, cutting 120/144 Hz MMIO polling ~8x. */
+        constexpr int kSoftTemp = 840; /* 84.0C: start smooth frequency taper */
+        constexpr int kCoolTemp = 910; /* 91.0C: thermal cool cap (4C below 95C hw trip) */
+        constexpr int kHardCoolTemp = 935; /* 93.5C: emergency 231 MHz floor */
+        constexpr int kResumeTemp = 860; /* 86.0C: exit thermal cool */
+        /* Sample all 8 TSENS registers every ~48 ms below 81C, or every tick
+         * once approaching thermal taper, cutting 120/144 Hz MMIO polling ~8x. */
         tempAgeNs += ns;
         const bool sampled = !tempValid || cooling || temp >= (kSoftTemp - 30) || tempAgeNs >= 48000000ull;
         if (sampled) {
@@ -1852,6 +1850,7 @@ void dcvsWorker(void *, wait_result_t)
             absolutetime_to_nanoseconds(now - lastTouch, &touchAgeNs);
         }
         const bool screenOn = !tb710fu_backlight_is_off();
+        const int mode = tb710fu_power_mode();
         const auto &policy = TbPower::policies[mode];
         const bool saver = mode == TbPower::Saver;
         const bool extended = (stockDvfs == 1u && ceiling == kTop);
@@ -1888,7 +1887,7 @@ void dcvsWorker(void *, wait_result_t)
         unsigned target = level;
         if (cooling) {
             if (!ok || temp >= kHardCoolTemp) target = 1u;
-            else target = (level > thermalPol.gpuCoolCap) ? thermalPol.gpuCoolCap : level;
+            else target = (level > 4u) ? 4u : level;
             quietNs = 0;
         } else if (pct >= 90u) {
             const unsigned step = (mode == TbPower::Performance) ? ceiling : (level + 3u);
@@ -1926,8 +1925,7 @@ void dcvsWorker(void *, wait_result_t)
         if (!cooling && extended && ok && temp > kSoftTemp) {
             const unsigned span = static_cast<unsigned>(kCoolTemp - kSoftTemp);
             const unsigned headroom = (temp < kCoolTemp) ? static_cast<unsigned>(kCoolTemp - temp) : 0u;
-            const unsigned floorLvl = thermalPol.gpuSoftFloor;
-            const unsigned limit = floorLvl + (ceiling - floorLvl) * headroom / span;
+            const unsigned limit = 6u + (ceiling - 6u) * headroom / span; /* floor 578 MHz */
             if (target > limit) target = limit;
         }
         if (target != level) {

@@ -24,47 +24,6 @@ constexpr unsigned saverCapKHz[] = {1689600, 2112000, 2419200, 2112000};
 
 constexpr bool valid(int mode) { return mode >= Balanced && mode <= Performance; }
 
-// SM8650Q-AB fuses off 2 of 8 physical cores per unit (binning varies per device).
-// Map physical MPIDR Aff1 ((mpidr >> 8) & 0xff) to the SM8650 EPSS domain:
-//   0x000, 0x100 -> domain 0 (0x17d91000, A520 E-cores, hw slots=2)
-//   0x200..0x400 -> domain 3 (0x17d94000, A720-high,    hw slots=3)
-//   0x500, 0x600 -> domain 1 (0x17d92000, A720-low,     hw slots=2)
-//   0x700        -> domain 2 (0x17d93000, Cortex-X4,    hw slots=1)
-constexpr int sm8650DomainForMpidr(uint32_t mpidr) {
-    const unsigned core = (mpidr >> 8) & 0xffu;
-    if (core <= 1u) return 0;
-    if (core <= 4u) return 3;
-    if (core <= 6u) return 1;
-    if (core == 7u) return 2;
-    return -1;
-}
-
-// Battery/power-mode-aware CPU + GPU thermal envelopes (deci-degrees Celsius).
-// Hard emergency cutoff (93.5 C, 1.5 C below 95 C silicon trip) is invariant.
-struct ThermalPolicy {
-    int gpuSoftTemp;     // start smooth GPU taper
-    int gpuCoolTemp;     // enter GPU cooling cap
-    int gpuResumeTemp;   // exit GPU cooling hysteresis
-    int gpuHardCoolTemp; // emergency 231 MHz GPU floor
-    unsigned gpuSoftFloor; // minimum OPP level during soft taper
-    unsigned gpuCoolCap;   // maximum OPP level while cooling
-    int cpuWarmTemp;     // apply kWarmCapKHz on CPU domains
-    int cpuHotTemp;      // apply kHotCapKHz on CPU domains
-};
-
-constexpr ThermalPolicy thermalPolicies[] = {
-    // Balanced (0): moderate envelope, matches conservative 84/91/86 C profile
-    {840, 910, 860, 935, 6u, 4u, 880, 920},
-    // Saver (1): cooler envelope for lower skin temp & battery preservation
-    {780, 860, 810, 935, 4u, 3u, 820, 870},
-    // Performance (2): sustained high-FPS gaming envelope (verified pl287 MCPE)
-    {850, 925, 885, 935, 6u, 5u, 890, 930},
-};
-
-constexpr const ThermalPolicy &thermalPolicy(int mode) {
-    return thermalPolicies[valid(mode) ? mode : Balanced];
-}
-
 constexpr unsigned cpuQuietPm = 250, cpuTopPm = 720, cpuQuietFastTicks = 16;
 
 // GPU DCVS publishes the sample separately from the last known temperature.

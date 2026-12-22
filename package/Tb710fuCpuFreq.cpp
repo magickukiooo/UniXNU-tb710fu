@@ -4,12 +4,11 @@
 // Origin-Commit: breezeczz/UniXNU-caihong@5052611 (package/PadCpuFreq.cpp)
 // Hardware addresses verified against TB710FU sm8650.dtsi (qcom,sm8650-cpufreq-epss /
 // qcom,sm8650-epss-l3):
-//   domain 0 (0x17d91000): hw slots=2 (A520 E-cores, MPIDR 0x000,0x100)
-//   domain 1 (0x17d92000): hw slots=2 (A720-low,     MPIDR 0x500,0x600)
-//   domain 2 (0x17d93000): hw slots=1 (Cortex-X4,    MPIDR 0x700)
-//   domain 3 (0x17d94000): hw slots=3 (A720-high,    MPIDR 0x200,0x300,0x400)
+//   domain 0 (0x17d91000): hw slots=2 (TB710FU logical cpu0: A520 E-core, MPIDR 0x000)
+//   domain 1 (0x17d92000): hw slots=2 (12 GB logical cpu4: A720-low, MPIDR 0x600)
+//   domain 2 (0x17d93000): hw slots=1 (TB710FU logical cpu5: Cortex-X4, MPIDR 0x700)
+//   domain 3 (0x17d94000): hw slots=3 (12 GB logical cpu1,2,3: A720-high, MPIDR 0x200,0x300,0x400)
 //   L3 EPSS  (0x17d90000): shared-offset vote 0x90, LUT 0x100
-//   Logical CPU -> EPSS domain is detected dynamically from /cpus/*/reg (MPIDR) at boot.
 //
 // Boot arg `tb710fu-cpufreq=<mode>` (default 4):
 //   0  disabled
@@ -17,7 +16,6 @@
 //   3  static max non-turbo level on all 4 domains + L3
 //   4  adaptive governor with GPU frame floor + L3 scaling
 #include <IOKit/IODeviceMemory.h>
-#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
@@ -74,11 +72,11 @@ constexpr unsigned kDomains = 4;
 constexpr unsigned kCpus = 6;
 constexpr uint64_t kDomainBase[kDomains] = {0x17d91000, 0x17d92000, 0x17d93000, 0x17d94000};
 constexpr unsigned kDomainHwSlots[kDomains] = {2, 2, 1, 3};
-// Runtime-populated from IODeviceTree /cpus/*/reg (MPIDR) in detectCpuDomains().
-// Default matches the 8 GB reference binning [0x000,0x300,0x400,0x500,0x600,0x700].
-unsigned gCpuDomain[kCpus] = {0, 3, 3, 1, 1, 2};
-uint32_t gCpuMpidr[kCpus] = {};
-unsigned gCpuDomainsDetected = 0;
+// WARNING: SM8650Q-AB disables 2 of 8 physical cores per unit (binning varies per device).
+// Upstream 8GB unit had MPIDRs [0x000,0x300,0x400,0x500,0x600,0x700] (0x100/0x200 fused off) -> {0,3,3,1,1,2}.
+// This 12GB unit has MPIDRs [0x000,0x200,0x300,0x400,0x600,0x700] (0x100/0x500 fused off) -> {0,3,3,3,1,2}.
+// Every physical TB710FU unit MUST verify its own online MPIDRs/clusters before booting and setting kCpuDomain.
+constexpr unsigned kCpuDomain[kCpus] = {0, 3, 3, 3, 1, 2};
 constexpr uint64_t kL3Base = 0x17d90000;
 constexpr uint64_t kWindowSize = 0x1000;
 constexpr uint32_t kRegEnable = 0x0;
@@ -594,7 +592,7 @@ void governorThread(void *, wait_result_t) {
             const uint64_t di = idle - lastIdle[c];
             lastIdle[c] = idle;
             const uint64_t b = di >= dt ? 0 : (dt - di) * 1000 / dt;
-            const unsigned d = gCpuDomain[c];
+            const unsigned d = kCpuDomain[c];
             if (b > busy[d]) busy[d] = b;
         }
 
@@ -603,18 +601,18 @@ void governorThread(void *, wait_result_t) {
         const bool peerReady = peerEnabled && hotDomain && !highFps && !screenOff &&
                                mode != TbPower::Saver && tb710fu_a750_cpu_peer_ready(t, peerMaxAge);
         const int gpuTemp = tb710fu_a750_temp_deci_c();
-        const auto &thermalPol = TbPower::thermalPolicy(mode);
-        // Mode-aware SM8650 thermal envelope (Saver: 82/87C, Balanced: 88/92C,
-        // Performance: 89/93C) keeps high-FPS gaming uncapped while protecting silicon.
+        // High-performance SM8650 thermal envelope: keep full 3.30 GHz X4 + 2.96 GHz A720
+        // uncapped below 88C so 120+ Hz gaming never gets single-thread throttled (previous
+        // 72/78C Android-60Hz caps cut X4 to 2.17 GHz & A720-hi to 1.92 GHz at 79C, pushing
+        // MC frame interval from ~7ms to 10+ms). Protect silicon smoothly at 88C / 92C.
         static constexpr uint32_t kWarmCapKHz[kDomains] = {
             1900800u, 2649600u, 2956800u, 2649600u
         };
         static constexpr uint32_t kHotCapKHz[kDomains] = {
             1689600u, 2323200u, 2553600u, 2323200u
         };
-        const uint32_t *thermalCapKHz = (gpuTemp >= thermalPol.cpuHotTemp)
-                                            ? kHotCapKHz
-                                            : ((gpuTemp >= thermalPol.cpuWarmTemp) ? kWarmCapKHz : nullptr);
+        const uint32_t *thermalCapKHz = (gpuTemp >= 920) ? kHotCapKHz
+                                                         : ((gpuTemp >= 880) ? kWarmCapKHz : nullptr);
         const unsigned downHold = (mode == TbPower::Performance && fastPoll) ? 12u : (fastPoll ? 7u : 3u);
         unsigned newlyReady = 0;
         IOLockLock(gLock);
@@ -882,36 +880,9 @@ extern "C" void tb710fu_governor_wait(unsigned ms, uint64_t lastSample) {
     }
 }
 
-void detectCpuDomains() {
-    IORegistryEntry *cpus = IORegistryEntry::fromPath("/cpus", gIODTPlane);
-    if (!cpus) return;
-    unsigned detected = 0;
-    if (OSIterator *it = cpus->getChildIterator(gIODTPlane)) {
-        while (IORegistryEntry *node = OSDynamicCast(IORegistryEntry, it->getNextObject())) {
-            OSNumber *idNum = OSDynamicCast(OSNumber, node->getProperty("logical-cpu-id"));
-            OSData *regData = OSDynamicCast(OSData, node->getProperty("reg"));
-            if (!idNum || !regData || regData->getLength() < 4) continue;
-            const unsigned cid = static_cast<unsigned>(idNum->unsigned32BitValue());
-            if (cid >= kCpus) continue;
-            const uint32_t mpidr = le32p(static_cast<const uint8_t *>(regData->getBytesNoCopy()));
-            const int dom = TbPower::sm8650DomainForMpidr(mpidr);
-            if (dom >= 0) {
-                gCpuDomain[cid] = static_cast<unsigned>(dom);
-                gCpuMpidr[cid] = mpidr;
-                ++detected;
-            }
-        }
-        it->release();
-    }
-    cpus->release();
-    gCpuDomainsDetected = detected;
-}
-
 extern "C" void tb710fu_cpufreq_start(void) {
     unsigned expected = 0;
     if (!__atomic_compare_exchange_n(&gStarted, &expected, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
-
-    detectCpuDomains();
 
     unsigned mode = 4, capMHz = 0, minMHz = 0, frameMs = 250, framePct = 42;
     PE_parse_boot_argn("tb710fu-cpufreq", &mode, sizeof(mode));
@@ -937,15 +908,13 @@ extern "C" void tb710fu_cpufreq_start(void) {
     /* Boost all domains out of any 499 MHz boot floor immediately during boot. */
     initEnabledWindows(gMode >= 3);
     gStage = 2;
-    IOLog("TB710FU cpufreq: mode=%u d0=%u->%u d1=%u->%u d2=%u->%u d3=%u->%u L3=%u MHz dom=%u,%u,%u,%u,%u,%u(det=%u) (boot requests, 0=unavailable)\n",
+    IOLog("TB710FU cpufreq: mode=%u d0=%u->%u d1=%u->%u d2=%u->%u d3=%u->%u L3=%u MHz (boot requests, 0=unavailable)\n",
           gMode,
           gDomain[0].preKHz / 1000, gDomain[0].votedKHz / 1000,
           gDomain[1].preKHz / 1000, gDomain[1].votedKHz / 1000,
           gDomain[2].preKHz / 1000, gDomain[2].votedKHz / 1000,
           gDomain[3].preKHz / 1000, gDomain[3].votedKHz / 1000,
-          gL3.votedKHz / 1000,
-          gCpuDomain[0], gCpuDomain[1], gCpuDomain[2],
-          gCpuDomain[3], gCpuDomain[4], gCpuDomain[5], gCpuDomainsDetected);
+          gL3.votedKHz / 1000);
     IOLockUnlock(gLock);
 
     if (gMode >= 4) {
@@ -959,9 +928,8 @@ extern "C" void tb710fu_cpufreq_start(void) {
 
 extern "C" void tb710fu_cpufreq_report(void) {
     const int gpuTemp = tb710fu_a750_temp_deci_c();
-    const auto &tpol = TbPower::thermalPolicy(tb710fu_power_mode());
-    const unsigned tcap = (gpuTemp >= tpol.cpuHotTemp) ? 2u : ((gpuTemp >= tpol.cpuWarmTemp) ? 1u : 0u);
-    printf("TB710FU cpufreq: mode=%u stage=%u frame=%ums/%u%% tcap=%u d0=%uMHz(%u%%) d1=%uMHz(%u%%) d2=%uMHz(%u%%) d3=%uMHz(%u%%) L3=%uMHz ddr=%u(lvl=%u ok=%u fail=%u) dom=%u,%u,%u,%u,%u,%u peer_rise=%u/%u/%u\n",
+    const unsigned tcap = (gpuTemp >= 920) ? 2u : ((gpuTemp >= 880) ? 1u : 0u);
+    printf("TB710FU cpufreq: mode=%u stage=%u frame=%ums/%u%% tcap=%u d0=%uMHz(%u%%) d1=%uMHz(%u%%) d2=%uMHz(%u%%) d3=%uMHz(%u%%) L3=%uMHz ddr=%u(lvl=%u ok=%u fail=%u) peer_rise=%u/%u/%u\n",
            gMode, gStage, gFrameMs, gFramePct, tcap,
            gDomain[0].votedKHz / 1000u, gCurBusyPm[0] / 10u,
            gDomain[1].votedKHz / 1000u, gCurBusyPm[1] / 10u,
@@ -969,8 +937,6 @@ extern "C" void tb710fu_cpufreq_report(void) {
            gDomain[3].votedKHz / 1000u, gCurBusyPm[3] / 10u,
            gL3.votedKHz / 1000u,
            gDdr.ready ? 1u : 0u, gDdr.curLevel, gDdr.votesOk, gDdr.votesFail,
-           gCpuDomain[0], gCpuDomain[1], gCpuDomain[2],
-           gCpuDomain[3], gCpuDomain[4], gCpuDomain[5],
            __atomic_load_n(&gPeerRise[1], __ATOMIC_RELAXED),
            __atomic_load_n(&gPeerRise[2], __ATOMIC_RELAXED),
            __atomic_load_n(&gPeerRise[3], __ATOMIC_RELAXED));
