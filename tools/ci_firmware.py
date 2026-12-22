@@ -12,6 +12,10 @@ import sys
 from ci_kernel import ROOT, LOCK, PROFILE, command, status_snapshot
 from uefi_fv import inspect
 
+BOARD = ROOT / 'firmware/overlay/Platforms/Lenovo/tb710fuPkg'
+sys.path.insert(0, str(BOARD / 'Tools'))
+from ram_profile import deployed_dsc, verify_maps
+
 REQUIRED = [
     'UniXNUPkg/Application/UniXNU/UniXNU.inf',
     'UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf',
@@ -91,9 +95,12 @@ def main():
                         help='build with the opt-in UFS publication chain (TB710FU_ENABLE_UFS=1)')
     parser.add_argument('--lzma', action='store_true',
                         help='apply the DarwinBoot LZMA kernel patch and build that loader variant')
+    parser.add_argument('--ram-gib', type=int, choices=(8, 12), default=8)
     args = parser.parse_args()
     source, uefi = ROOT / '.work/UniXNU', ROOT / '.work/uefi-sheng'
     output = ROOT / '.work/firmware-artifacts'
+    if args.ram_gib == 12:
+        output = output / '12gb'
     output.mkdir(parents=True, exist_ok=True)
     work = source / 'out/tb710fu' / PROFILE / 'tb710fu_macos'
     if args.mode == 'collect':
@@ -125,17 +132,12 @@ def main():
     patch_series(source, groups['unixnu'], check_only=False)
     patch_series(uefi, groups['simplefb'], check_only=False)
     shutil.copytree(ROOT / 'firmware/overlay', uefi, dirs_exist_ok=True, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
-    if args.ufs:
-        # Flip the reviewed opt-in gate in the deployed copy only. The repository
-        # default stays 0, so the source-only baseline is unchanged. The preflight
-        # accepts exactly this one file difference when UNIXNU_ENABLE_UFS=1.
-        dsc = uefi / 'Platforms/Lenovo/tb710fuPkg/tb710fu.dsc'
-        text = dsc.read_text(encoding='utf-8')
-        replaced, count = re.subn(r'^(\s*TB710FU_ENABLE_UFS\s*=\s*)0(\s*)$', r'\g<1>1\2', text, flags=re.M)
-        if count != 1:
-            raise SystemExit('Could not enable TB710FU_ENABLE_UFS exactly once in the deployed DSC')
-        dsc.write_text(replaced, encoding='utf-8')
-        os.environ['UNIXNU_ENABLE_UFS'] = '1'
+    dsc = uefi / 'Platforms/Lenovo/tb710fuPkg/tb710fu.dsc'
+    dsc.write_text(deployed_dsc(dsc.read_text(encoding='utf-8'), args.ram_gib, args.ufs, args.lzma),
+                   encoding='utf-8')
+    os.environ['TB710FU_RAM_GIB'] = str(args.ram_gib)
+    os.environ['UNIXNU_ENABLE_UFS'] = str(int(args.ufs))
+    os.environ['UNIXNU_ENABLE_LZMA'] = str(int(args.lzma))
     driver = [sys.executable, str(source / 'unixnu')]
     common = ['-D', str(ROOT), '--os', PROFILE]
     command(driver + ['defconfig', 'tb710fu_macos_defconfig'] + common, source, output / 'defconfig.log')
@@ -143,25 +145,6 @@ def main():
         # The pinned framework leaves modified submodules alone during feeds.fetch.
         darwinboot = prepare_darwinboot(source, output)
         patch_series(darwinboot, groups['darwinboot'], check_only=False)
-        os.environ['UNIXNU_ENABLE_LZMA'] = '1'
-        # The LZMA decoder is a NULL library; NULL| paths are only valid in a DSC
-        # component override block, not in an INF [LibraryClasses] section. Add the
-        # override to the deployed board DSC so DarwinBoot links it.
-        dsc = uefi / 'Platforms/Lenovo/tb710fuPkg/tb710fu.dsc'
-        dtext = dsc.read_text(encoding='utf-8')
-        flat = '  DarwinBootPkg/Driver/DarwinBoot.inf\n'
-        block = ('  DarwinBootPkg/Driver/DarwinBoot.inf {\n'
-                 '    <LibraryClasses>\n'
-                 '      NULL|MdeModulePkg/Library/LzmaCustomDecompressLib/LzmaCustomDecompressLib.inf\n'
-                 '      ExtractGuidedSectionLib|MdePkg/Library/DxeExtractGuidedSectionLib/DxeExtractGuidedSectionLib.inf\n'
-                 '  }\n')
-        if block in dtext:
-            pass
-        elif flat in dtext:
-            dtext = dtext.replace(flat, block, 1)
-            dsc.write_text(dtext, encoding='utf-8')
-        else:
-            raise SystemExit('DarwinBoot DSC component not found in a form the LZMA override can replace')
     status_snapshot(driver, common, source, output / 'status.json')
     if args.ufs:
         # Device-Binaries publishes the SM8650 module set as Binaries/giulia; this
@@ -218,6 +201,7 @@ def main():
     edk2 = ctx.modules[('refer', 'edk2')].path
     fields = {'uefi': str(uefi), 'tree': str(ctx.tree), 'edk2': str(edk2)}
     packages = [Path(item.format(**fields)) for item in ctx.board['firmware']['packages']]
+    ram_report = verify_maps(data, BOARD / 'Library/MemoryMapLib/MemoryMapLib.c', args.ram_gib)
     parsed = inspect(data)
     modules = []
     for name in REQUIRED:
@@ -258,7 +242,7 @@ def main():
                          and '1b64af87-8415-4b57-9b16-680d70913b9f' in parsed['file_guids'])
         if not lzma_verified:
             raise SystemExit('LZMA DarwinBoot patch did not reach the built firmware volume')
-    report = {'stage': 'firmware-built', 'target': 'AARCH64 DEBUG CLANGPDB',
+    report = {'stage': 'firmware-built', 'memory_profile': ram_report, 'target': 'AARCH64 DEBUG CLANGPDB',
               'device_source_commit': os.environ.get('GITHUB_SHA') or subprocess.check_output(
                   ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
               'uefi_source_commit': LOCK['uefi']['commit'], 'framework_commit': LOCK['unixnu']['commit'],

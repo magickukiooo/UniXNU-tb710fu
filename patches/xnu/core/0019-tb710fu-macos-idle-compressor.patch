@@ -10,7 +10,8 @@ and start a MAXPRI_THROTTLE VM_idle_compress thread that runs vm_pageout_page_qu
 (16 MiB) sub-batches up to vm_idle_compress_batch_pages total per tick (default target 3200 MiB,
 delay 30s), re-checking used/compressor/free/hibernation guards before every sub-batch, backing off
 after a cold-sweep streak on hot working sets, and never invoking swap directly.
-The adaptive default yields to pageout and heavy refaults, budgets at most one sub-batch
+The default parks this extra worker. Native demand compression stays enabled.
+The opt-in adaptive policy yields to pageout and heavy refaults, budgets at most one sub-batch
 per tick, and keeps active pages for the ordinary VM scanner. The privileged
 vm.tb710fu_idle_compress policy selects parked, original or adaptive operation.
 The vm_idle_compress_target_mb=0 boot argument still prevents worker creation.
@@ -98,7 +99,7 @@ diff --git a/osfmk/vm/vm_pageout.c b/osfmk/vm/vm_pageout.c
 +uint64_t vm_idle_compress_runs = 0;
 +uint64_t vm_idle_compress_pages_moved = 0;
 +uint64_t vm_idle_compress_deferred = 0;
-+int vm_idle_compress_policy = 2;
++int vm_idle_compress_policy = 0;
 +
 +/*
 + * A quarter of one sub-batch faulted back in, or a full sub-batch paged
@@ -442,3 +443,17 @@ diff --git a/bsd/vm/vm_unix.c b/bsd/vm/vm_unix.c
 
  SYSCTL_INT(_vm, OID_AUTO, memory_pressure, CTLFLAG_RD | CTLFLAG_LOCKED,
      &vm_pageout_state.vm_memory_pressure, 0, "Memory pressure indicator");
+diff --git a/osfmk/vm/vm_compressor_algorithms.c b/osfmk/vm/vm_compressor_algorithms.c
+--- a/osfmk/vm/vm_compressor_algorithms.c
++++ b/osfmk/vm/vm_compressor_algorithms.c
+@@ -399,7 +399,7 @@
+ 		VM_DECOMPRESSOR_STAT(compressor_stats.lz4_decompressed_bytes += csize);
+ 
+-		__assert_only uint32_t *d32 = dest;
+-		assertf(rval == PAGE_SIZE, "LZ4 decode: size != pgsize %d, header: 0x%x, 0x%x, 0x%x",
+-		    rval, *d32, *(d32 + 1), *(d32 + 2));
++		/* A failed decoder can leave partial or stale page contents in dest. */
++		assertf(rval == PAGE_SIZE, "LZ4 decode: result=%d expected=%u compressed=%u codec=%u",
++		    rval, (unsigned)PAGE_SIZE, (unsigned)csize, (unsigned)ccodec);
+ 		success = (rval == PAGE_SIZE);
+ 	} else {

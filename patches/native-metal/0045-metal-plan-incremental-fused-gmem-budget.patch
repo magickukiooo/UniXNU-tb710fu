@@ -5,11 +5,14 @@ FxHashSet resets across chained GMEM fusions (measured ~40% of CommandPlan
 prepare time on MCPE 16-chunk workloads).
 
 Origin-Commit: d3e08794c05c207106bf0d8666fc8c031d2db595
-Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
+Upstream-Ref: UniXNU/NativeMetal@24d15979cf470f90b312c2c5db42f41a80638e0b
+
+Use the upstream Inline and Cached pipeline representations for shader
+and extension BO accounting. Keep per-op counters in the accumulator.
 
 --- a/rust/metal-plan/src/batch_builder.rs
 +++ b/rust/metal-plan/src/batch_builder.rs
-@@ -10591,212 +10591,275 @@
+@@ -10694,226 +10694,289 @@
  /// `ensure_budget` upper bounds. Because every component is `>=` actual emitted words/BOs/relocs,
  /// any fusion accepted here is guaranteed to fit inside `pm4-a740` GMEM without overflowing to
  /// Sysmem or failing with `NM_EMIT_ERR_OUT_OF_CAPACITY`.
@@ -112,14 +115,28 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
 +    fn account_op(&mut self, op: &PlannedOp, arenas: &PlanArenas, bos: &mut crate::FxHashSet<u64>, in_first_span: bool) {
          match op {
              PlannedOp::BindRenderPipeline { pipeline } => {
-                 let rp = &arenas.render_pipelines[*pipeline as usize];
+                 let (vs_id, fs_id, ext2_bos) = match &arenas.render_pipelines[*pipeline as usize] {
+                     PlannedRenderPipelineEntry::Inline(idx) => {
+                         let rp = &arenas.inline_render_pipelines[*idx as usize];
+                         (
+                             rp.pso.vs_shader.id,
+                             rp.pso.fs_shader.id,
+                             rp.ext2_bos.of(&arenas.tokens),
+                         )
+                     }
+                     PlannedRenderPipelineEntry::Cached { prebuilt, .. } => (
+                         prebuilt.pso.vs_shader.id,
+                         prebuilt.pso.fs_shader.id,
+                         prebuilt.ext2_bos.as_slice(),
+                     ),
+                 };
 -                body_words = body_words.saturating_add(380);
 +                self.body_words = self.body_words.saturating_add(380);
-                 bos.insert(rp.pso.vs_shader.id);
-                 bos.insert(rp.pso.fs_shader.id);
+                 bos.insert(vs_id);
+                 bos.insert(fs_id);
 -                relocs = relocs.saturating_add(2);
 +                self.relocs = self.relocs.saturating_add(2);
-                 for tok in rp.ext2_bos.of(&arenas.tokens) {
+                 for tok in ext2_bos {
                      if tok.id != 0 {
                          bos.insert(tok.id);
 -                        relocs = relocs.saturating_add(1);
@@ -409,7 +426,7 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
      }
      for pid in fused_pass_ids {
          if let Some(used) = pass_use_resources.get(pid) {
-@@ -10805,36 +10868,7 @@
+@@ -10922,36 +10985,7 @@
              }
          }
      }
@@ -447,7 +464,7 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
  }
  
  #[allow(clippy::too_many_arguments)]
-@@ -11269,6 +11303,8 @@
+@@ -11386,6 +11420,8 @@
          fused_pass_ids.clear();
          fused_pass_ids.push(pid1);
          let mut cur_end = end1;
@@ -456,7 +473,7 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
  
          // Greedily fuse immediately adjacent legal GMEM passes (P1 + P2 + P3 ...) with ZERO
          // intervening operations between EndPass(a) and BeginPass(b).
-@@ -11425,21 +11461,39 @@
+@@ -11542,21 +11578,39 @@
  
              // #250.1: Enforce conservative tile-multiplied IB dword + BO + reloc upper-bound
              // guard BEFORE accepting fusion so planner fusion NEVER overflows emitter IB limits!
@@ -510,7 +527,7 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
              if cand_body_dw > u64::from(max_ib_dwords.saturating_sub(16))
                  || cand_total_dw > u64::from(max_ib_dwords)
                  || cand_bos > max_ib_bo_refs as usize
-@@ -11497,6 +11551,19 @@
+@@ -11614,6 +11668,19 @@
              out.push(PlannedOp::SetFsPrefetch {
                  payload: NmFsPrefetchPayload::default(),
              });

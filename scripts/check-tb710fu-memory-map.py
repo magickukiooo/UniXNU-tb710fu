@@ -1,23 +1,9 @@
 #!/usr/bin/env python3
-"""Prove the TB710FU DarwinBoot/XNU RAM window from on-disk evidence.
+"""Check TB710FU 8/12 GiB memory against evidence for the selected board.
 
-The tablet has 8 GiB of LPDDR5X in two physical DDR banks. XNU manages one
-contiguous physical span [dram-base, dram-base + darwinboot-memory-size); the
-loader fills /chosen/darwinboot-memory-excluded with the parts of that span
-XNU must not use. This script reads the two captured device trees (live and
-TWRP), board.toml and the board UEFI memory table and proves:
-
-  a. the chosen span lies inside one real DDR bank;
-  b. it intersects no /reserved-memory region, GOP/scanout buffer, ADSP/CDSP
-     or other PIL carveout, SMEM, cmd-db, TZ/HYP region, UEFI-reserved
-     descriptor or UEFI MMAP_IO device window;
-  c. the base and size meet DarwinBoot's 2 MiB block + kernel-link offset
-     rule and XNU's page-granular span rule, and the excluded-range table is
-     large enough for every non-usable range inside the window.
-
-It also checks that the chosen size is the largest contiguous free run in the
-8 GiB map (the "maximum safe" claim), and that the UEFI table actually
-describes that run as conventional memory (the "usable" claim).
+--capture validates source descriptor bounds against one phase1
+protected.json. This is distinct from the stricter two-DTS and ADT window
+proof. Neither mode relaxes the 8 GiB DarwinBoot window limit.
 
 Usage (defaults find the clean tree next to this repository):
 
@@ -34,12 +20,19 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
+import json
 import re
 import struct
 import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parents[1] / 'firmware/overlay/Platforms/Lenovo/tb710fuPkg/Tools'
+STANDALONE = Path(__file__).resolve().parents[2] / 'unixnu-tb710uefi/Platform/Lenovo/tb710fuPkg'
+sys.path.insert(0, str(TOOLS))
+from ram_profile import map_source
 
 PAGE = 0x1000
 TWIG = 0x200000                 # DarwinBoot Block and XNU ARM_TT_TWIG (4 KiB granule)
@@ -289,8 +282,19 @@ def gib(value: int) -> str:
     return f'{value / (1 << 30):.3f} GiB'
 
 
-def parse_uefi(path: Path) -> list[Span]:
-    text = path.read_text(encoding='utf-8')
+def parse_uefi(path: Path, ram_gib: int = 8) -> list[Span]:
+    # The independently built FD has a different RAM_High. Do not import from
+    # an arbitrary --uefi-memmap path or relax the overlay's source checks.
+    if path.resolve() == STANDALONE / 'Library/MemoryMapLib/MemoryMapLib.c':
+        source = STANDALONE / 'Tools/ram_profile.py'
+        if source.resolve() != source:
+            raise ValueError('Unexpected standalone profile path')
+        spec = importlib.util.spec_from_file_location('tb710fu_standalone_profile', source)
+        profile = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(profile)
+        text = profile.map_source(path.resolve(), ram_gib)
+    else:
+        text = map_source(path, ram_gib)
     pattern = re.compile(r'\{"([^"]+)",\s*(0x[0-9a-fA-F]+),\s*(0x[0-9a-fA-F]+),\s*(\w+),\s*(\w+),\s*(\w+),\s*(\w+),\s*(\w+)\}')
     spans = []
     for name, base, size, _hob, resource, _attributes, kind, _arm in pattern.findall(text):
@@ -328,18 +332,99 @@ def parse_flat_adt(path: Path) -> dict[str, bytes]:
     return root
 
 
+def validate_banks(banks: list[Span], ram_gib: int) -> list[Span]:
+    """Adjacent DDR records can span one run. Overlaps and even a one-page gap fail."""
+    merged = normalize(banks)
+    expected = [(0x80000000, 2 << 30), (0x880000000, (ram_gib-2) << 30)]
+    if (any(b.size <= 0 for b in banks) or sum(b.size for b in banks) != ram_gib << 30
+            or [(b.start, b.size) for b in merged] != expected):
+        raise ValueError(f'DDR topology does not match TB710FU {ram_gib} GiB')
+    return merged
+
+
+def check_capture(path: Path, table: Path, ram_gib: int) -> dict:
+    """Prove descriptor bounds only, without claiming a TWRP, ADT or boot check."""
+    def region(item):
+        start, size = int(item['start'], 0), item['bytes']
+        if not 0 <= start <= start+size <= 1 << 64 or start+size != int(item['end_exclusive'], 0):
+            raise ValueError('Invalid captured memory interval')
+        return Span('captured', start, size)
+
+    data = json.loads(path.read_bytes())
+    mem = data['memory']
+    if not data['sysfs_memory_matches_fdt'] or mem['ddr_bytes'] != ram_gib << 30:
+        raise ValueError('Wrong RAM profile or conflicting FDT and sysfs')
+    banks = validate_banks([region(v) for v in mem['ddr'].values()], ram_gib)
+    fdt = normalize([region(r) for rows in mem['ram'].values() for r in rows])
+    if fdt != normalize([region(r) for r in mem['ram_runs']]):
+        raise ValueError('Capture contains inconsistent System RAM runs')
+    linux = []
+    for line in data['iomem_system_ram']:
+        match = re.fullmatch(r'\s*([0-9a-fA-F]+)-([0-9a-fA-F]+) : System RAM', line)
+        if not match or int(match[1], 16) > int(match[2], 16):
+            raise ValueError('Invalid /proc/iomem range')
+        start, last = (int(v, 16) for v in match.groups())
+        linux.append(Span('Linux', start, last-start+1))
+    if subtract(fdt, banks) or subtract(linux, fdt):
+        raise ValueError('System RAM outside DDR or device tree')
+    fixed = [region(s) for item in mem['reserved_fixed'].values() for s in item['ranges']]
+    fixed += [region(s) for s in mem['memreserve']]
+    if not normalize(fixed) or subtract(fixed, banks):
+        raise ValueError('Missing or out-of-bounds fixed reservations')
+    entries = parse_uefi(table, ram_gib)
+    conv = [row for row in entries if row.owner == 'Conv']
+    expected = {'RAM_Low0', 'RAM_Low1', 'RAM_Low2', 'RAM_Low3', 'DXE_Heap',
+                'RAM_Mid0', 'RAM_Mid1', 'RAM_High'}
+    if len(conv) != len(expected) or {row.name for row in conv} != expected:
+        raise ValueError('Incomplete conventional RAM table')
+    for row in conv:
+        if (not row.size or row.start % PAGE or row.size % PAGE
+                or subtract([row], fdt) or subtract([row], linux)
+                or subtract([row], subtract(fdt, fixed))
+                or any(overlaps(row, other) for other in entries if row is not other)):
+            raise ValueError(f'{row.name} outside RAM, unaligned or overlapping another descriptor/reservation')
+    high = next(row for row in conv if row.name == 'RAM_High')
+    if high.size > 5 << 30:
+        if ram_gib != 12 or high.start != 0x8C0000000 or high.end != 0xAEF600000:
+            raise ValueError('Unexpected expanded RAM_High')
+        for line in data['iomem_reserved']:
+            match = re.fullmatch(r'\s*([0-9a-fA-F]+)-([0-9a-fA-F]+) : reserved', line)
+            if not match or int(match[1], 16) > int(match[2], 16):
+                raise ValueError('Invalid /proc/iomem reservation')
+            if int(match[1], 16) < high.end and int(match[2], 16) >= high.start:
+                raise ValueError('Expanded RAM_High overlaps an Android reservation')
+    return dict(stage='physical-descriptor-bounds', ram_gib=ram_gib, result='PASS',
+                source_rows=len(entries), conventional_rows=len(conv),
+                ddr_records=len(mem['ddr']), contiguous_banks=len(banks),
+                high_rows={r.name: [hex(r.start), hex(r.end)] for r in conv if r.start >= 1 << 32},
+                capture_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                adt_window_verified=False, hardware_boot_verified=False)
+
+
 def main() -> int:
     here = Path(__file__).resolve().parent.parent
     clean = here.parent / 'unixnu-tb710fu-clean'
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--live-dts', type=Path, default=clean / '.local/adt/live.dts')
-    parser.add_argument('--twrp-dts', type=Path, default=clean / '.local/twrp-fdt/twrp.dts')
+    parser.add_argument('--ram-gib', type=int, choices=(8, 12), default=8)
+    parser.add_argument('--capture', type=Path, help='phase1 protected.json, descriptor bounds only')
+    parser.add_argument('--live-dts', type=Path)
+    parser.add_argument('--twrp-dts', type=Path)
     parser.add_argument('--board', type=Path, default=here / 'board.toml')
     parser.add_argument('--uefi-memmap', type=Path,
                         default=here / 'firmware/overlay/Platforms/Lenovo/tb710fuPkg/Library/MemoryMapLib/MemoryMapLib.c')
     parser.add_argument('--adt', type=Path, help='optional built kernel.macho.adt')
     parser.add_argument('--allow-smaller', action='store_true', help='do not require the window to be the largest free run')
     args = parser.parse_args()
+    if args.capture:
+        if args.adt or args.live_dts or args.twrp_dts or args.allow_smaller:
+            parser.error('--capture is a separate descriptor test, not an ADT/DTS window proof')
+        try:
+            print(json.dumps(check_capture(args.capture, args.uefi_memmap, args.ram_gib)))
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            parser.error(str(exc))
+        return 0
+    args.live_dts = args.live_dts or clean / '.local/adt/live.dts'
+    args.twrp_dts = args.twrp_dts or clean / '.local/twrp-fdt/twrp.dts'
 
     for label, path in (('live DTS', args.live_dts), ('TWRP DTS', args.twrp_dts),
                         ('board.toml', args.board), ('UEFI memory table', args.uefi_memmap)):
@@ -352,7 +437,7 @@ def main() -> int:
     twrp = load_device_tree(args.twrp_dts)
     board = tomllib.loads(args.board.read_text(encoding='utf-8'))
     adt_options = board.get('payload', {}).get('adt', {})
-    uefi = parse_uefi(args.uefi_memmap)
+    uefi = parse_uefi(args.uefi_memmap, args.ram_gib)
 
     checks: list[Check] = []
 
@@ -371,11 +456,14 @@ def main() -> int:
     check('live.dts and twrp.dts agree on fixed reserved-memory regions',
           live_fixed == twrp_fixed, f'{len(live_fixed)} fixed region(s)')
 
-    banks = live.banks
+    try:
+        banks = validate_banks(live.banks, args.ram_gib)
+        validate_banks(twrp.banks, args.ram_gib)
+    except ValueError as error:
+        parser.error(str(error))
     total = sum(b.size for b in banks)
-    check('8 GiB of physical DDR in the captured trees',
-          total == 8 << 30, f'{total / (1 << 30):.3f} GiB in {len(banks)} bank(s)')
-
+    check('Physical DDR matches selected profile', total == args.ram_gib << 30,
+          f'{total / (1 << 30):.3f} GiB in {len(banks)} contiguous ranges')
     system_ram = normalize(live.system_ram)
     for run in system_ram:
         inside = [b for b in banks if b.start <= run.start and run.end <= b.end]
@@ -399,6 +487,12 @@ def main() -> int:
     # A byte is free for XNU only when both views agree: the Linux live FDT calls
     # it System RAM and the board UEFI table does not reserve it for firmware.
     uefi_nonconv = [s for s in uefi if s.owner != 'Conv']
+    fixed_reserved += live.memreserve
+    for row in uefi:
+        if row.owner == 'Conv':
+            check('Conventional row is covered by unreserved System RAM: ' + row.name,
+                  not subtract([row], subtract(system_ram, fixed_reserved)),
+                  f'{row.start:#x}..{row.end:#x}')
     free = subtract(system_ram, fixed_reserved + uefi_nonconv)
     largest = max(free, key=lambda s: (s.size, -s.start)) if free else None
     check('a free run exists at all', largest is not None, 'none' if largest is None else f'{largest.start:#x}')
@@ -440,7 +534,7 @@ def main() -> int:
         adt_base = adt_dram = None
 
     span = Span('window', base, size)
-    print('TB710FU 8 GiB memory map')
+    print(f'TB710FU {args.ram_gib} GiB memory map')
     print(f'  live DT : {live.path}  sha256:{live.sha[:16]}')
     print(f'  TWRP DT : {twrp.path}  sha256:{twrp.sha[:16]}')
     print(f'  board   : {args.board}')

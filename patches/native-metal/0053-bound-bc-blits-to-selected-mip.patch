@@ -1,0 +1,162 @@
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 726324372698d543580548c6e9c3a6d4e37249cb..cd27cf52ecb1b6478dbabe677a16c555d182ffbf 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -30671,13 +30671,38 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
+         sourceSize.width == d->_desc.width && sourceSize.height == d->_desc.height &&
+         s->_layout == d->_layout && sFmtFast == dFmtFast && sSamples == dSamples &&
+         s->_bytesPerRow == d->_bytesPerRow && s->_res.size_bytes > 0 && d->_res.size_bytes > 0) {
+-        const uint64_t sliceBytes = s->_layerSizeBytes ? (uint64_t)s->_layerSizeBytes : s->_res.size_bytes;
+-        const uint64_t dSliceBytes = d->_layerSizeBytes ? (uint64_t)d->_layerSizeBytes : d->_res.size_bytes;
+-        const uint64_t sOff = (uint64_t)sourceSlice * sliceBytes;
+-        const uint64_t dOff = (uint64_t)destinationSlice * dSliceBytes;
+-        if (sliceBytes == dSliceBytes && sliceBytes > 0 &&
+-            sOff <= s->_res.size_bytes && sliceBytes <= s->_res.size_bytes - sOff &&
+-            dOff <= d->_res.size_bytes && sliceBytes <= d->_res.size_bytes - dOff) {
++        // A layer can contain the entire mip chain. Views already start at their base mip
++        // and retain its layout even when a single-level view clears _hasMipLayout.
++        auto level0Range = [sFmtFast](NMV2Texture *t, NSUInteger slice, uint64_t &off, uint64_t &bytes) {
++            const uint64_t stride = t->_layerSizeBytes ? t->_layerSizeBytes : t->_res.size_bytes;
++            if (!stride || slice >= nm_v2_total_slices_for_desc(t->_desc) ||
++                slice > t->_res.size_bytes / stride) return false;
++            off = slice * stride;
++            bytes = stride;
++            // For 3D, stride is already one Z plane and level_size includes all planes.
++            if (t->_desc.textureType != MTLTextureType3D && t->_mipLayout.mip_levels) {
++                if (t->_baseMipLevel >= t->_mipLayout.mip_levels) return false;
++                bytes = t->_mipLayout.level_size[t->_baseMipLevel];
++            }
++            // A standalone linear BC level can have extra block rows of tail padding.
++            // Do not require that padding on a matching level in a longer chain.
++            if (t->_layout == NM_LAYOUT_LINEAR && nm_v2_is_bc_format(sFmtFast)) {
++                const uint32_t bh = nm_v2_block_height(sFmtFast);
++                const uint64_t rows = 1 + (t->_desc.height - 1) / bh;
++                if (t->_bytesPerRow > bytes / rows) return false;
++                bytes = rows * t->_bytesPerRow;
++            }
++            return bytes && bytes <= stride && bytes <= t->_res.size_bytes - off;
++        };
++        uint64_t sOff, dOff, srcBytes, dstBytes;
++        if (!level0Range(s, sourceSlice, sOff, srcBytes) ||
++            !level0Range(d, destinationSlice, dOff, dstBytes)) {
++            NMV2_LOCK(_cmdBuf) {
++                _cmdBuf->_error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"copyFromTexture level or slice exceeds backing view");
++            }
++            return;
++        }
++        if (srcBytes == dstBytes) {
+             std::vector<NMV2CmdPhysAccess> acc;
+             nm_v2_append_texture_accesses(acc, s, NO);
+             nm_v2_append_texture_accesses(acc, d, YES);
+@@ -30689,10 +30714,10 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
+                 s->_res.token_kind, s->_res.token_flags, sOff,
+                 d->_res.token_id, d->_res.token_generation,
+                 d->_res.token_kind, d->_res.token_flags, dOff,
+-                sliceBytes);
++                srcBytes);
+             if (crc != NM_V2_OK) {
+                 NMV2_LOCK(_cmdBuf) {
+-                    _cmdBuf->_error = nm_make_error(crc, @"nm_v2_batch_blit_copy_buffer (MSAA/DS texture) failed");
++                    _cmdBuf->_error = nm_make_error(crc, @"nm_v2_batch_blit_copy_buffer (MSAA/DS/BC texture) failed");
+                 }
+                 return;
+             }
+diff --git a/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm b/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
+index 9946d08b725b9be8af4487a06766990d4ccbed1b..d2fd43d74259d8639cca67add7a84ccf8fe871be 100644
+--- a/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
++++ b/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
+@@ -4562,6 +4562,86 @@ static void get_ivar_bytes(id obj, const char *ivarName, void *outVal, size_t le
+ extern "C" int32_t nm_v2_host_test_copy_last_frozen_batch(
+     NmV2Device *dev, uint8_t *out_buf, size_t buf_cap, size_t *out_len, uint64_t *out_as_gen);
+ 
++// Mock submits do not execute PM4. Check the exact GPU byte range, including both slice
++// offsets, so a successful command that overwrites the next mip still fails this test.
++static void test_bc7_full_level_blit_ranges(id<MTLDevice> dev) {
++    const uint32_t savedChip = nm_v2_host_test_set_chip_id(dev, NM_AIR_CHIP_ADRENO_750);
++    id<MTLCommandQueue> q = [dev newCommandQueue];
++    for (uint32_t width : { 10u, 256u }) {
++        const bool tiled = width >= 16;
++        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBC7_RGBAUnorm
++                                                                                     width:width height:width mipmapped:YES];
++        td.textureType = MTLTextureType2DArray;
++        td.arrayLength = 2;
++        td.mipmapLevelCount = 4;
++        td.storageMode = MTLStorageModePrivate;
++        td.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
++        id<MTLTexture> src = [dev newTextureWithDescriptor:td], dst = [dev newTextureWithDescriptor:td];
++        assert(src && dst);
++        assert(nm_v2_host_test_texture_layout(src) == (tiled ? NM_LAYOUT_TILED_6_3 : NM_LAYOUT_LINEAR));
++        assert(nm_v2_host_test_texture_layout(dst) == nm_v2_host_test_texture_layout(src));
++        NmV2LinearMipLayout layout{};
++        auto compute = tiled ? nm_v2_compute_tiled63_mip_layout : nm_v2_compute_linear_mip_layout;
++        assert(compute(width, width, NM_FMT_BC7_RGBA_UNORM, 4, 2, &layout) == NM_V2_OK);
++        NmV2ResourceInfo s{}, d{};
++        get_ivar_bytes(src, "_res", &s, sizeof(s));
++        get_ivar_bytes(dst, "_res", &d, sizeof(d));
++        Ivar box = class_getInstanceVariable(object_getClass(src), "_backendBox");
++        assert(box != nullptr);
++        NmV2Device *rawDev = nullptr;
++        get_ivar_bytes(object_getIvar(src, box), "_dev", &rawDev, sizeof(rawDev));
++        assert(rawDev);
++        auto check = [&](id<MTLTexture> a, id<MTLTexture> b, NSUInteger di, NSUInteger mip) {
++            assert(a && b);
++            id<MTLCommandBuffer> cb = [q commandBuffer];
++            id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
++            [bl copyFromTexture:a sourceSlice:0 sourceLevel:0 toTexture:b destinationSlice:di
++               destinationLevel:0 sliceCount:1 levelCount:1];
++            [bl endEncoding];
++            [cb commit];
++            [cb waitUntilCompleted];
++            assert(cb.status == MTLCommandBufferStatusCompleted && cb.error == nil);
++            std::vector<uint8_t> buf(65536);
++            size_t len = 0;
++            uint64_t gen = 0;
++            assert(nm_v2_host_test_copy_last_frozen_batch(rawDev, buf.data(), buf.size(), &len, &gen) == NM_V2_OK);
++            assert(len >= sizeof(NmCommandBatchHeader));
++            const auto *hdr = reinterpret_cast<const NmCommandBatchHeader *>(buf.data());
++            assert(hdr->commands_offset + hdr->command_count * sizeof(NmCommandRecord) <= len);
++            const auto *cmds = reinterpret_cast<const NmCommandRecord *>(buf.data() + hdr->commands_offset);
++            unsigned copies = 0;
++            for (uint32_t i = 0; i < hdr->command_count; ++i) {
++                if (cmds[i].opcode != NM_CMD_BLIT_COPY_BUFFER) continue;
++                ++copies;
++                const auto *args = cmds[i].inline_args;
++                assert(args[0] == s.gpu_va + layout.level_offset[mip]);
++                assert(args[1] == d.gpu_va + layout.layer_size_bytes + layout.level_offset[mip]);
++                assert(args[2] == layout.level_offset[mip + 1] - layout.level_offset[mip]);
++            }
++            assert(copies == 1);
++        };
++        check(src, dst, 1, 0);
++        for (NSUInteger count : { 2u, 1u }) {
++            const NSUInteger base = 3 - count;
++            auto view = [&](id<MTLTexture> t, NSUInteger slice) {
++                return [t newTextureViewWithPixelFormat:t.pixelFormat textureType:MTLTextureType2D
++                                                levels:NSMakeRange(base, count) slices:NSMakeRange(slice, 1)];
++            };
++            check(view(src, 0), view(dst, 1), 0, base);
++        }
++        if (!tiled) {
++            // 10x10 BC7 needs three block rows. The single-level array allocates four.
++            td.mipmapLevelCount = 1;
++            id<MTLTexture> single = [dev newTextureWithDescriptor:td];
++            assert(single);
++            get_ivar_bytes(single, "_res", &s, sizeof(s));
++            check(single, dst, 1, 0);
++        }
++    }
++    (void)nm_v2_host_test_set_chip_id(dev, savedChip);
++    printf("PASS: BC7 linear and tiled full-level GPU copies preserve adjacent mips and slices\n");
++}
++
+ static void test_r14_batched_indexed_draws_did_modify_and_async_gl_flush(id<MTLDevice> dev) {
+     @autoreleasepool {
+         // 1. Batched pure indexed draws (> 64 consecutive draws on same NoCopy Managed IB):
+@@ -5841,6 +5921,7 @@ int main() {
+         NMV2_RUN_TEST(test_buffer_tracking_root_token_nocopy_and_small_slab, dev);
+         NMV2_RUN_TEST(test_nonuniform_dispatch_threads_pm4_and_barrier_occupancy, dev);
+         NMV2_RUN_TEST(test_bc1_to_bc7_textures_uploads_and_blits, dev);
++        NMV2_RUN_TEST(test_bc7_full_level_blit_ranges, dev);
+         NMV2_RUN_TEST(test_cpu_error_preserves_shared_desc_arena, dev);
+         NMV2_RUN_TEST(test_r4_purgeable_memory_chrome_and_gl_apis, dev);
+         NMV2_RUN_TEST(test_r5_unload_shader_caches_and_iosurface_lru, dev);

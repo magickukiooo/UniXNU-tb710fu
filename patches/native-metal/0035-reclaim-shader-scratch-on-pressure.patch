@@ -1,11 +1,11 @@
 Subject: [TB710FU] Evict cached private scratch on Metal memory warnings
 
 Origin-Commit: 8b5b4a6afffcb8ab71e089dc4bf6a6bb7aaf2c49
-Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
+Upstream-Ref: UniXNU/NativeMetal@24d15979cf470f90b312c2c5db42f41a80638e0b
 
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-@@ -3375,6 +3375,7 @@
+@@ -3432,6 +3432,7 @@ struct NMV2BufVaEntry {
  - (uint64_t)_trimIdleSmallBufferSlabsAtNs:(uint64_t)nowNs;
  - (void)_purgeSmallBufferSlabsForFault:(BOOL)faulted;
  - (void)_releaseIdleShaderAndSdsSlabs;
@@ -13,16 +13,16 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
  - (BOOL)_allocShaderBinaryBytes:(uint64_t)codeBytes
                            bytes:(const void *)srcBytes
                          outSlab:(NMV2ShaderBinarySlab *__autoreleasing *)outSlab
-@@ -3610,6 +3611,8 @@
-     return (r && r->_ubwcAnchorSurface) ? r->_ubwcAnchorSurface : (r ? r->_iosurface : nullptr);
+@@ -3705,6 +3706,8 @@ static inline BOOL nm_v2_iosurface_idle_root_expired(NMV2IoSurfaceRoot *r, uint6
+     return NO;
  }
-
+ 
 +static bool nm_v2_pipeline_has_scratch(id pipeline);
 +
  @implementation NMV2DeviceState
  - (void)_registerBufferVa:(uint64_t)gpuVa length:(uint64_t)length res:(const NmV2ResourceInfo &)res owner:(NMV2Buffer *)owner {
      if (gpuVa == 0ULL || res.token_id == 0ULL || !owner) return;
-@@ -3796,21 +3799,8 @@
+@@ -3892,21 +3895,8 @@ static inline BOOL nm_v2_iosurface_idle_root_expired(NMV2IoSurfaceRoot *r, uint6
                      [strongSelf _purgeTransientBoPool];
                      [strongSelf _purgeSmallBufferSlabsForFault:NO];
                      [strongSelf _purgeOwnedBoPoolForFault:NO];
@@ -46,12 +46,10 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
                      if (strongSelf->_dev) {
                          nm_v2_device_purge_pools(strongSelf->_dev);
                      }
-@@ -5364,6 +5354,42 @@
-     oldSdsSlab = nil;
-     evicted = nil;
+@@ -5471,6 +5461,42 @@ static inline void nm_v2_slab_insert_coalesced(std::vector<std::pair<uint64_t, u
      oldShaderSlab = nil;
-+}
-+
+ }
+ 
 +// Runs on the existing pressure source or an explicit unload. A single
 +// cached PSO can retain a large per-fiber BO. An entry-count threshold alone
 +// misses this case. Preserve ordinary hot PSOs on a warning in a small cache.
@@ -86,14 +84,15 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
 +    dropScratch = nil;
 +    dropStitched = nil;
 +    [self _releaseIdleShaderAndSdsSlabs];
- }
-
++}
++
  - (void)_releaseIdleShaderAndSdsSlabs {
-@@ -11012,6 +11038,17 @@
- }
+     // Drop device-side shader/SDS allocator tails & SDS dedup map without bumping _smallBufEpoch
+     // so live caller-owned PSOs stay valid while unreferenced shader/SDS slab BOs free immediately.
+@@ -11254,6 +11280,17 @@ static constexpr uint32_t kNMV2MaxVertexAttrs = 16;
  @property(readonly, nullable) NSString *label;
  @end
-+
+ 
 +static bool nm_v2_pipeline_has_scratch(id pipeline) {
 +    if ([pipeline isKindOfClass:[NMV2ComputePipelineState class]]) {
 +        return ((NMV2ComputePipelineState *)pipeline)->_pvtmemBO != nil;
@@ -104,10 +103,11 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
 +    }
 +    return false;
 +}
-
++
  static inline BOOL nm_v2_f32_bits_eq(float a, float b) {
      uint32_t ua = 0u, ub = 0u;
-@@ -38267,22 +38304,7 @@
+     memcpy(&ua, &a, sizeof(ua));
+@@ -38919,22 +38956,7 @@ static inline Class nm_v2_device_superclass(void) {
  - (void)unloadShaderCaches {
      NMV2DeviceState *st = nm_v2_state(self);
      if (!st) return;

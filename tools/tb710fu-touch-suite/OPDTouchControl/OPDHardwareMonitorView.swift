@@ -56,6 +56,8 @@ struct OPDHardwareMonitorView: View {
         let cpuPct = s.cpuTotalUsage * 100.0
         let gpuPct = Double(s.gpuBusyPct)
         let powerW = abs(Double(s.powerMw)) / 1000.0
+        let netPower = s.batteryPowerValid ? String(format: "%.1fW", Double(s.powerMw) / 1000) : "—"
+        let batterySubtitle = s.usbOnline ? "\(s.batteryStateText) · \(s.usbInputText)" : s.batteryStateText
         let tempC = max(s.tsensMaxC, 0)
 
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
@@ -76,12 +78,12 @@ struct OPDHardwareMonitorView: View {
                 tint: gradientFor(value: gpuPct, warn: 75, crit: 92, base: .mint)
             )
             gaugeCard(
-                title: "整机功耗",
-                subtitle: s.chgSusp ? "独立电池 · 基准 4.0W" : "SOC \(s.socPct)% · \(s.ibatMa) mA",
+                title: s.tbPower ? "电池净功率" : "整机功耗",
+                subtitle: s.tbPower ? batterySubtitle : (s.chgSusp ? "独立电池 · 基准 4.0W" : "SOC \(s.socPct)% · \(s.ibatMa) mA"),
                 value: min(powerW, 8.0),
                 maxValue: 8.0,
-                centerText: String(format: "%.1fW", powerW),
-                tint: gradientFor(value: powerW, warn: 4.0, crit: 6.5, base: .green)
+                centerText: s.tbPower ? netPower : String(format: "%.1fW", powerW),
+                tint: s.batteryCharging ? .green : gradientFor(value: powerW, warn: 4.0, crit: 6.5, base: .green)
             )
             gaugeCard(
                 title: "TSENS 峰值",
@@ -192,17 +194,22 @@ struct OPDHardwareMonitorView: View {
 
                 // Battery Power Mini Area Chart
                 if history.count >= 2 {
+                    let watts = history.map(\.powerW).filter(\.isFinite)
+                    let peak = max(watts.map { abs($0) }.max() ?? 0, 0.1)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
-                            Text("整机功耗趋势")
+                            Text(s.tbPower ? "电池净功率趋势" : "整机功耗趋势")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Text(String(format: "%.2f W · %.2fV", abs(Double(s.powerMw)) / 1000.0, Double(s.vbatMv) / 1000.0))
+                            Text(s.tbPower ? "\(s.batteryNetText) · \(s.batteryDetailText)" :
+                                 String(format: "%.2f W · %.2fV", abs(Double(s.powerMw)) / 1000.0, Double(s.vbatMv) / 1000.0))
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                         }
-                        OPDSparklineView(values: history.map(\.powerW), color: .green, minVal: 0, maxVal: nil)
+                        OPDSparklineView(values: watts, color: .green, minVal: s.tbPower ? -peak : 0, maxVal: s.tbPower ? peak : nil)
                             .frame(height: 36)
                     }
                 }

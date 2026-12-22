@@ -37,6 +37,7 @@
   #     re-enable that set, and Tools/check-board.py enforces both the allow
   #     list and the exclusions.
   TB710FU_ENABLE_UFS             = 0
+  DEFINE TB710FU_RAM_GIB         = 8
   SOC_TYPE                       = 3
   DEVICE_MODEL                   = 0
   ENABLE_SECUREBOOT              = 0
@@ -80,6 +81,9 @@
 
   # Filename prefix for the OneSend QR log transfer (<model>-<date>-<time>.log).
   gUniXNUPkgTokenSpaceGuid.PcdUniXNUDeviceModel|"TB710FU"
+
+[BuildOptions]
+  *_CLANGPDB_AARCH64_CC_FLAGS = -DTB710FU_RAM_GIB=$(TB710FU_RAM_GIB)
 
 [LibraryClasses]
   MemoryMapLib|tb710fuPkg/Library/MemoryMapLib/MemoryMapLib.inf

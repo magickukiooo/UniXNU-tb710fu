@@ -191,6 +191,8 @@ static int sheng_authenticate(void *priv, struct wpa_driver_auth_params *paramet
   if (parameters->auth_alg == WPA_AUTH_ALG_OPEN) {
     if (parameters->auth_data_len) return -1;
     auth_type = 0; /* NL80211_AUTHTYPE_OPEN_SYSTEM */
+  } else if (parameters->auth_alg == WPA_AUTH_ALG_FT) {
+    auth_type = 2; /* NL80211_AUTHTYPE_FT, mobility domain and FT IEs via ATTR_IE */
   } else if (parameters->auth_alg == WPA_AUTH_ALG_SAE) {
     auth_type = 4; /* NL80211_AUTHTYPE_SAE */
   } else {
@@ -517,6 +519,8 @@ static void *sheng_init(void *context, const char *ifname)
   driver->capability.key_mgmt = WPA_DRIVER_CAPA_KEY_MGMT_WPA_PSK |
                                 WPA_DRIVER_CAPA_KEY_MGMT_WPA2_PSK |
                                 WPA_DRIVER_CAPA_KEY_MGMT_PSK_SHA256 |
+                                WPA_DRIVER_CAPA_KEY_MGMT_FT_PSK |
+                                WPA_DRIVER_CAPA_KEY_MGMT_FT_SAE |
                                 WPA_DRIVER_CAPA_KEY_MGMT_SAE |
                                 WPA_DRIVER_CAPA_KEY_MGMT_OWE;
   driver->capability.auth = WPA_DRIVER_AUTH_OPEN;

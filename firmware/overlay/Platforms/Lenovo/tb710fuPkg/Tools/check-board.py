@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import sys
 import tomllib
+from ram_profile import deployed_dsc, map_source, verify_maps
 
 
 def require(condition, message):
@@ -16,6 +17,7 @@ def require(condition, message):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--ram-gib', type=int, choices=(8, 12), default=8)
     parser.add_argument('--uefi-root', type=Path, help='Optional pinned UEFI base for inherited DSC checks')
     parser.add_argument('--fd', type=Path, help='Optional compiled FD for exact length check')
     args = parser.parse_args()
@@ -26,7 +28,8 @@ def main():
     require(config['boot_image']['header_version'] == 4, 'Android boot header must remain v4')
     require(config['boot_image']['pagesize'] == 4096, 'Boot page size must remain 4096')
 
-    text = (board / 'Library/MemoryMapLib/MemoryMapLib.c').read_text(encoding='utf-8')
+    memory_path = board / 'Library/MemoryMapLib/MemoryMapLib.c'
+    text = map_source(memory_path, args.ram_gib)
     pattern = r'\{"([^"]+)",\s*(0x[0-9a-fA-F]+),\s*(0x[0-9a-fA-F]+),\s*(\w+),\s*(\w+),\s*(\w+),\s*(\w+),\s*(\w+)\}'
     regions = []
     for name, base, size, hob, resource, attributes, kind, arm in re.findall(pattern, text):
@@ -63,6 +66,7 @@ def main():
             require(not (region['base'] < base + size and base < region['base'] + region['size']), 'Conventional memory overlaps ' + name)
 
     dsc = (board / 'tb710fu.dsc').read_text(encoding='utf-8')
+    deployed_dsc(dsc, args.ram_gib, False, False)
     for gate in ('USE_CUSTOM_DISPLAY_DRIVER', 'TB710FU_VENDOR_HW', 'ENABLE_SECUREBOOT'):
         require(re.search(r'^\s*' + gate + r'\s*=\s*0\s*$', dsc, re.M), 'Unsafe gate: ' + gate)
         require('!if $(' + gate + ') != 0' in dsc, 'Missing closed-gate rejection: ' + gate)
@@ -168,8 +172,9 @@ def main():
         require('HobLib|MdePkg/Library/DxeHobLib/DxeHobLib.inf' in inherited, 'Inherited HobLib differs from audited baseline')
     if args.fd:
         require(args.fd.is_file() and args.fd.stat().st_size == config['uefi_fd']['size'], 'Compiled FD length does not match configured size')
+        verify_maps(args.fd.read_bytes(), memory_path, args.ram_gib)
     digest = hashlib.sha256(json.dumps(regions, sort_keys=True).encode()).hexdigest()
-    print(json.dumps({'result': 'PASS', 'memory_regions': len(regions), 'memory_table_sha256': digest, 'required_fv_modules': len(required), 'vendor_binary_references': 0, 'hardware_qualified': False}, sort_keys=True))
+    print(json.dumps({'result': 'PASS', 'ram_gib': args.ram_gib, 'memory_regions': len(regions), 'memory_table_sha256': digest, 'required_fv_modules': len(required), 'vendor_binary_references': 0, 'hardware_qualified': False}, sort_keys=True))
 
 
 if __name__ == '__main__':

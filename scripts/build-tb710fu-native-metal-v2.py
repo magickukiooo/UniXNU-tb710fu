@@ -24,7 +24,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-NATIVE_METAL_COMMIT = "db624fa171b0a414a6fd400b20a479749941d123"
+NATIVE_METAL_COMMIT = "24d15979cf470f90b312c2c5db42f41a80638e0b"
 EXPECTED_MESA_COMMIT = "85fda3b36405bcaea8bffc64aa4f2651dc90770d"
 TRIPLE = "arm64e-apple-macos27.0"
 RUST_TRIPLE = "arm64e-apple-darwin"
@@ -72,6 +72,11 @@ DEVICE_NATIVE_METAL_PATCHES = (
     "patches/native-metal/0046-objc-small-buffer-view-pool-and-arc-hotpath.patch",
     "patches/native-metal/0047-metal-plan-blit-byte-range-hazards-and-ro-ds-skip.patch",
     "patches/native-metal/0048-a750-small-cp-memcpy-coalesce.patch",
+    "patches/native-metal/0049-fc-bounded-lru.patch",
+    "patches/native-metal/0050-clone-ubo-specialization.patch",
+    "patches/native-metal/0051-respect-readonly-blit-targets.patch",
+    "patches/native-metal/0052-host-mapped-linear-blits.patch",
+    "patches/native-metal/0053-bound-bc-blits-to-selected-mip.patch",
 )
 
 DEVICE_MESA_COMPILER_PATCHES = (

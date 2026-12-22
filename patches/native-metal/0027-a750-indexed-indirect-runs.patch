@@ -1,14 +1,14 @@
 Subject: [TB710FU] Batch adjacent A750 indexed indirect draws with identical state
 
 Origin-Commit: 257eb823dc653e954aba42d34d1c95bfffd1a678
-Upstream-Ref: UniXNU/NativeMetal@82c2454f2289ec37954a408a5d9f8cbb690046c2
+Upstream-Ref: UniXNU/NativeMetal@24d15979cf470f90b312c2c5db42f41a80638e0b
 
 --- a/rust/metal-plan/src/batch_builder.rs
 +++ b/rust/metal-plan/src/batch_builder.rs
-@@ -4606,7 +4606,15 @@
+@@ -4701,7 +4701,15 @@ impl CommandPlan {
                  Ok(true)
              };
-
+ 
 +        // Coalesce only after pass fusion and lease collection. Never mutate recorded
 +        // ops: rollback truncates the list and callers may reuse the same plan.
 +        let mut indirect_pass = false;
@@ -21,7 +21,7 @@ Upstream-Ref: UniXNU/NativeMetal@82c2454f2289ec37954a408a5d9f8cbb690046c2
              if in_concurrent_compute
                  && !matches!(
                      op,
-@@ -4648,6 +4656,16 @@
+@@ -4743,6 +4751,16 @@ impl CommandPlan {
                          pass_read_synced.clear();
                      }
                      let vis_entry = pass_visibility_for(pass_visibility, pass_id);
@@ -38,19 +38,19 @@ Upstream-Ref: UniXNU/NativeMetal@82c2454f2289ec37954a408a5d9f8cbb690046c2
                      let sep_stencil_entry = pass_separate_stencil_for(pass_separate_stencil, pass_id);
                      let mut pay_off = 0u32;
                      let mut pay_len = 0u32;
-@@ -6298,6 +6316,11 @@
-                         bin_sds_dwords,
-                         sds_bo,
-                     } = arenas.render_pipelines[pipeline as usize];
+@@ -6436,6 +6454,11 @@ impl CommandPlan {
+                             prebuilt.sds_bo,
+                         ),
+                     };
 +                    // A multi-draw packet increments draw_id. Both VS variants must
 +                    // be independent of the driver parameter block, including draw_id.
 +                    indirect_pipeline = indirect_pass
 +                        && ext2.is_some_and(|e| e.vs_driver_param_dwords == 0)
 +                        && binning_ext.is_none_or(|b| b.binning_vs_dp_dwords == 0);
-                     let ext2_bos = ext2_bos.of(&arenas.tokens);
                      let vs_idx = ensure_res(pso.vs_shader, &mut resources, res_index_by_id)?;
                      let fs_idx = ensure_res(pso.fs_shader, &mut resources, res_index_by_id)?;
-@@ -7275,6 +7298,30 @@
+                     let vs_desc = resources[vs_idx as usize];
+@@ -7455,6 +7478,30 @@ impl CommandPlan {
                      prim_restart_flags,
                      prim_restart_index,
                  } => {
@@ -81,10 +81,11 @@ Upstream-Ref: UniXNU/NativeMetal@82c2454f2289ec37954a408a5d9f8cbb690046c2
                      let ib_idx = ensure_res(index_buffer, &mut resources, res_index_by_id)?;
                      let ind_idx = ensure_res(indirect_buffer, &mut resources, res_index_by_id)?;
                      let ib_desc = resources[ib_idx as usize];
-@@ -12090,6 +12137,57 @@
+@@ -12283,6 +12330,57 @@ mod plan_arena_tests {
+         )
      }
-
-     #[test]
+ 
++    #[test]
 +    fn a750_indexed_runs_preserve_state_and_bounds() {
 +        let (reg, t) = setup();
 +        let make = |chip, main_dp, bin_dp, barrier: bool, overflow: bool| {
@@ -135,13 +136,12 @@ Upstream-Ref: UniXNU/NativeMetal@82c2454f2289ec37954a408a5d9f8cbb690046c2
 +        assert!(matches!(make(chip, 0, 0, false, true), Err(PlanError::Emit(EmitStatus::BoundsOverflow))));
 +    }
 +
-+    #[test]
+     #[test]
      fn planned_op_is_a_small_copy_record() {
          fn assert_copy<T: Copy>() {}
-         assert_copy::<PlannedOp>();
 --- a/cpp/pm4-a740/src/emitter.cpp
 +++ b/cpp/pm4-a740/src/emitter.cpp
-@@ -1988,6 +1988,12 @@
+@@ -2007,6 +2007,12 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
          uint64_t sys_words;
          bool indirect, scissor, general_barrier, fb_before_barrier, has_pipe_bind;
      };
@@ -154,7 +154,7 @@ Upstream-Ref: UniXNU/NativeMetal@82c2454f2289ec37954a408a5d9f8cbb690046c2
      auto inspect_pass = [&](uint32_t begin, uint32_t limit, bool fused) -> PassFacts {
          PassFacts f{};
          f.end = limit;
-@@ -2021,7 +2027,7 @@
+@@ -2040,7 +2046,7 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
                  case NM_CMD_DRAW_PRIMITIVES:
                  case NM_CMD_DRAW_INDEXED_PRIMITIVES:
                      if (pipe_fb && !f.fb_barriers) f.fb_before_barrier = true;
@@ -163,7 +163,7 @@ Upstream-Ref: UniXNU/NativeMetal@82c2454f2289ec37954a408a5d9f8cbb690046c2
                      break;
                  case NM_CMD_WRITE_TIMESTAMP: break;
                  default: continue;
-@@ -3346,7 +3352,7 @@
+@@ -3386,7 +3392,7 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
                  pstate.last_vfd_idx_valid = false;
                  pstate.last_vfd_inst_valid = false;
                  pstate.last_vs_dp_valid = false;
@@ -172,7 +172,7 @@ Upstream-Ref: UniXNU/NativeMetal@82c2454f2289ec37954a408a5d9f8cbb690046c2
                  return emit_draw_indexed_primitives_indirect(
                      dst_writer, prim_type, idx_va, idx_type, max_indices, indirect_va, draw_count, stride, dst_off,
                      pr_enable, pr_has_custom, pr_custom_idx, need_wfm, emit_pr);
-@@ -5027,8 +5033,13 @@
+@@ -5067,8 +5073,13 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
                                          return true;
                                      }
                                  } else if (c.opcode == NM_CMD_DRAW_INDEXED_PRIMITIVES_INDIRECT) {
@@ -188,7 +188,7 @@ Upstream-Ref: UniXNU/NativeMetal@82c2454f2289ec37954a408a5d9f8cbb690046c2
                                          return true;
                                      }
                                  }
-@@ -7788,7 +7799,7 @@
+@@ -7828,7 +7839,7 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
                       cmd.opcode == NM_CMD_DRAW_PRIMITIVES_INDIRECT ||
                       cmd.opcode == NM_CMD_DRAW_INDEXED_PRIMITIVES_INDIRECT)) {
                      auto &d = t_prof.entries[static_cast<size_t>(t_prof.open_sysmem_idx)].draws;

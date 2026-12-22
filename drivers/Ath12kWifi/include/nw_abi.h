@@ -34,7 +34,13 @@ struct nw_board {
   void *(*map_phys)(uint64_t pa, size_t n);
   unsigned diagnostics;                              /* nonzero: also ask the firmware for its receive statistics while frames arrive */
 };
-struct nw_wifi_stats { uint32_t stage, scans, frames, beacons, bss_seen; int last_err; };
+struct nw_wifi_stats {
+  uint32_t stage, scans, frames, beacons, bss_seen; int last_err;
+  /* Last fully submitted regulatory table and cumulative WMI activity.
+   * Counters are read independently and never contain peer identifiers. */
+  uint32_t tables, high_mhz, has6, table5, table157;
+  uint32_t attempts, foreign5, foreign157, rx5, rx157, finished, reason;
+};
 /* Cumulative buffer counters; snapshots do not reset live ownership counts. */
 struct nw_buffer_stats {
   uint64_t skb_allocations, skb_frees, dma_allocations, dma_frees;
@@ -54,7 +60,20 @@ struct nw_bss_info {
 };
 enum { NW_STA_OFF, NW_STA_IDLE, NW_STA_SCANNING, NW_STA_AUTH, NW_STA_ASSOC, NW_STA_KEYS, NW_STA_UP };
 enum { NW_RES_OK = 0, NW_RES_NOT_FOUND = 1, NW_RES_TIMEOUT = 2, NW_RES_REJECTED = 3, NW_RES_BAD_KEY = 4, NW_RES_UNSUPPORTED = 5, NW_RES_FAILED = 6 };
-struct nw_wifi_status { uint32_t state; int32_t result; uint8_t bssid[6]; uint8_t ssid_len; uint8_t ssid[32]; uint32_t freq_mhz; int8_t signal_dbm; uint8_t mac[6]; uint32_t channels, tx_rate_100kbps; };
+/* The station profile exposes only 2.4/5 GHz. Keep the worker's channel
+ * snapshot together with its count so UI callers never walk a live wiphy. */
+enum { NW_WIFI_MAX_CHANNELS = 64 };
+struct nw_wifi_status {
+  uint32_t state; int32_t result; uint8_t bssid[6]; uint8_t ssid_len; uint8_t ssid[32];
+  uint32_t freq_mhz; int8_t signal_dbm; uint8_t mac[6]; uint32_t channels, tx_rate_100kbps;
+  uint16_t channel_mhz[NW_WIFI_MAX_CHANNELS];
+  char alpha2[2];
+  /* Anonymous counts for the last published scan and last 5 GHz attempt.
+   * Keep them across a return to 2.4 GHz so a late USB reader can diagnose it. */
+  uint32_t scan_seq, listed5, named5, skipped5, skip5, listed157, named157;
+  uint32_t last5_gen, last5_mhz, last5_stage, last5_match, last5_skip;
+  int32_t last5_rc;
+};
 typedef int (*nw_packet_reader)(void *context, size_t offset, void *destination, size_t length);
 struct nw_wifi_events {
   void (*scan_done)(void);
@@ -67,10 +86,13 @@ struct nw_wifi_events {
 };
 void nw_wifi_set_events(const struct nw_wifi_events *ev);
 int nw_wifi_scan(const uint8_t *ssid, size_t len);                       /* ssid may be NULL (all networks) */
+enum { NW_MENU_CACHED = 1 }; /* Distinct from negative platform-specific errno values. */
+int nw_wifi_menu_scan(const uint8_t *ssid, size_t len);
 int nw_wifi_bss_count(void);
 int nw_wifi_bss_get(int i, struct nw_bss_info *out);                     /* 0 on success */
 int nw_wifi_connect(const uint8_t *ssid, size_t len, const uint8_t *bssid, const char *pass, size_t plen);   /* pass NULL: open network */
 void nw_wifi_disconnect(void);
+int nw_wifi_disconnect_pending(void); /* Until worker teardown and publication, or a radio reset. */
 void nw_wifi_power(int enabled);                  /* queue radio on/off on the wireless worker */
 int nw_wifi_tx(const uint8_t *eth, size_t len);                          /* 0 queued */
 /* A successful queue takes ownership; release runs once on the wireless worker.

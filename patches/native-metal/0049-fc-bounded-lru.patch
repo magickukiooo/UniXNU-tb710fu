@@ -1,0 +1,297 @@
+--- a/cpp/air-to-nir/src/air_to_nir_cabi.cpp
++++ b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+@@ -259,6 +259,196 @@
+     struct ir3_compiler *ir3_nosalu_safe = nullptr;
+ #endif
+ };
++
++// P16 function constants
++#define P16_FC_MODE 2
++#define P16_FC_LOG 0
++// SPDX-License-Identifier: MIT
++// Inlined by apply.py after the NativeMetal C ABI declarations.
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
++#if P16_FC_LOG
++#include <chrono>
++#if defined(__APPLE__)
++#include <os/log.h>
++#else
++#include <cstdio>
++#endif
++#endif
++
++namespace {
++namespace p16_fc {
++
++#if P16_FC_MODE
++constexpr size_t slots = 64;
++constexpr size_t budget = 2 * 1024 * 1024;
++constexpr size_t maxCode = 512 * 1024;
++constexpr size_t maxName = 1024;
++constexpr uint32_t maxCount = 512;
++
++struct Entry {
++    uint8_t *bytes = nullptr; // bitcode, name including NUL, then C ABI result bytes
++    size_t codeSize = 0, nameSize = 0;
++    uint32_t count = 0;
++    uint64_t age = 0;
++
++    size_t resultSize() const { return count * sizeof(NmAirFuncConstInfo); }
++    size_t size() const { return codeSize + nameSize + resultSize(); }
++};
++
++struct Cache {
++    std::mutex mutex;
++    Entry entries[slots]{};
++    uint64_t clock = 0;
++    size_t used = 0;
++    ~Cache() { for (auto &entry : entries) std::free(entry.bytes); }
++
++    // All entry accesses, including cloning and eviction, are under mutex.
++    Entry *find(const uint8_t *code, size_t n, const char *name, size_t len) {
++        for (auto &entry : entries) {
++            if (entry.codeSize == n && entry.nameSize == len &&
++                !std::memcmp(entry.bytes + n, name, len) && !std::memcmp(entry.bytes, code, n)) {
++                entry.age = ++clock;
++                return &entry;
++            }
++        }
++        return nullptr;
++    }
++
++    bool insert(const uint8_t *code, size_t n, const char *name, size_t len,
++                const NmAirFuncConstInfo *result, uint32_t count) {
++        if (count > maxCount) return false;
++        if (find(code, n, name, len)) return true; // another thread filled this miss
++        Entry next{nullptr, n, len, count, ++clock};
++        static_assert(maxCode + maxName + maxCount * sizeof(NmAirFuncConstInfo) <= budget);
++        Entry *place = nullptr;
++        while (!place || used + next.size() > budget) {
++            Entry *oldest = nullptr;
++            for (auto &entry : entries) {
++                if (!entry.bytes) place = &entry;
++                else if (!oldest || entry.age < oldest->age) oldest = &entry;
++            }
++            if (place && used + next.size() <= budget) break;
++            used -= oldest->size();
++            std::free(oldest->bytes);
++            *oldest = {};
++            place = oldest;
++        }
++        next.bytes = static_cast<uint8_t *>(std::malloc(next.size()));
++        if (!next.bytes) return false;
++        std::memcpy(next.bytes, code, n);
++        std::memcpy(next.bytes + n, name, len);
++        if (count) std::memcpy(next.bytes + n + len, result, next.resultSize());
++        *place = next;
++        used += next.size();
++        return true;
++    }
++};
++
++static Cache cache;
++#endif
++
++#if P16_FC_LOG
++using Clock = std::chrono::steady_clock;
++using Counter = unsigned long long;
++struct Stats {
++    Counter calls = 0, repeats = 0, hits = 0, skipped = 0, errors = 0;
++    Counter totalNs = 0, parseNs = 0, repeatParseNs = 0;
++};
++static Stats stats;
++static std::mutex statsMutex;
++
++static void record(Clock::time_point begin, Counter parseNs, bool repeat,
++                   bool hit, bool skipped, NmAirStatus status) {
++    const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
++        Clock::now() - begin).count();
++    Stats s;
++    {
++        std::lock_guard<std::mutex> guard(statsMutex);
++        ++stats.calls;
++        stats.repeats += repeat;
++        stats.hits += hit;
++        stats.skipped += skipped;
++        stats.errors += status != NM_AIR_OK;
++        stats.totalNs += elapsed;
++        stats.parseNs += parseNs;
++        stats.repeatParseNs += repeat ? parseNs : 0;
++        s = stats;
++    }
++    if (s.calls > 256 && s.calls % 64) return;
++#if defined(__APPLE__)
++    os_log(OS_LOG_DEFAULT, "P16FC mode=%{public}d calls=%{public}llu repeats=%{public}llu hits=%{public}llu skip=%{public}llu errors=%{public}llu total_ns=%{public}llu parse_ns=%{public}llu repeat_parse_ns=%{public}llu",
++        P16_FC_MODE, s.calls, s.repeats, s.hits, s.skipped, s.errors,
++        s.totalNs, s.parseNs, s.repeatParseNs);
++#else
++    std::fprintf(stderr, "P16FC mode=%d calls=%llu repeats=%llu hits=%llu skip=%llu errors=%llu total_ns=%llu parse_ns=%llu repeat_parse_ns=%llu\n",
++        P16_FC_MODE, s.calls, s.repeats, s.hits, s.skipped, s.errors,
++        s.totalNs, s.parseNs, s.repeatParseNs);
++#endif
++}
++#endif
++
++#if P16_FC_MODE
++template<typename Parse>
++static NmAirStatus query(const uint8_t *code, size_t n, const char *name,
++                         NmAirFuncConstInfo **result, uint32_t *count, Parse parse) {
++#if P16_FC_LOG
++    const auto begin = Clock::now();
++    Counter parseNs = 0;
++    bool repeat = false;
++#endif
++    // Unnamed single-function and raw queries can select the same bitcode.
++    if (!name) name = "";
++    size_t len = 0;
++    while (len < maxName && name[len]) ++len;
++    ++len;
++    bool eligible = n && n <= maxCode && len <= maxName;
++    bool hit = false;
++    if (eligible) {
++        std::lock_guard<std::mutex> guard(cache.mutex);
++        if (auto *entry = cache.find(code, n, name, len)) {
++#if P16_FC_LOG
++            repeat = true;
++#endif
++            if (P16_FC_MODE == 2) {
++                auto *copy = entry->count
++                    ? static_cast<NmAirFuncConstInfo *>(std::malloc(entry->resultSize()))
++                    : nullptr;
++                if (copy || !entry->count) {
++                    if (copy) std::memcpy(copy, entry->bytes + n + len, entry->resultSize());
++                    *result = copy;
++                    *count = entry->count;
++                    hit = true;
++                } else {
++                    eligible = false; // allocation failure: retry through the original parser
++                }
++            }
++        }
++    }
++    NmAirStatus status = NM_AIR_OK;
++    if (!hit) {
++#if P16_FC_LOG
++        const auto start = Clock::now();
++#endif
++        status = parse(); // no global lock during AIR parsing
++#if P16_FC_LOG
++        parseNs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
++#endif
++        if (eligible && status == NM_AIR_OK) {
++            std::lock_guard<std::mutex> guard(cache.mutex);
++            eligible = cache.insert(code, n, name, len, *result, *count);
++        }
++    }
++#if P16_FC_LOG
++    record(begin, parseNs, repeat, hit, !eligible, status);
++#endif
++    return status;
++}
++#endif
++
++} // namespace p16_fc
++} // namespace
+ 
+ extern "C" {
+ 
+@@ -782,68 +972,38 @@
+         return NM_AIR_ERR_INVALID_MTLB;
+     }
+ 
+-    struct FcListCache {
+-        std::mutex mu;
+-        std::unordered_map<std::string, std::vector<NmAirFuncConstInfo>> map;
+-    };
+-    static FcListCache &fc_cache = *new FcListCache();
+-    uint8_t bc_digest[32]{};
+-    nm::air::sha256_bytes(bc_ptr, bc_size, bc_digest);
+-    std::string fc_key;
+-    fc_key.reserve(32u + sizeof(size_t) + 64u);
+-    fc_key.append(reinterpret_cast<const char *>(bc_digest), 32u);
+-    fc_key.append(reinterpret_cast<const char *>(&bc_size), sizeof(bc_size));
+-    if (function_name) fc_key.append(function_name);
+-    {
+-        std::lock_guard<std::mutex> lk(fc_cache.mu);
+-        auto it = fc_cache.map.find(fc_key);
+-        if (it != fc_cache.map.end()) {
+-            const auto &vec = it->second;
+-            if (vec.empty()) return NM_AIR_OK;
+-            auto *cached_arr = static_cast<NmAirFuncConstInfo *>(
+-                std::calloc(vec.size(), sizeof(NmAirFuncConstInfo)));
+-            if (!cached_arr) return NM_AIR_ERR_OUT_OF_MEMORY;
+-            std::memcpy(cached_arr, vec.data(), vec.size() * sizeof(NmAirFuncConstInfo));
+-            *out_fcs = cached_arr;
+-            *out_count = static_cast<uint32_t>(vec.size());
++    return p16_fc::query(bc_ptr, bc_size, function_name, out_fcs, out_count,
++                         [&]() -> NmAirStatus {
++        nm::air::AirModule mod;
++        if (!nm::air::parse_air_bitcode(bc_ptr, bc_size, mod, err)) {
++            return NM_AIR_ERR_INVALID_BITCODE;
++        }
++        if (!nm::air::parse_air_metadata(mod, err)) {
++            return NM_AIR_ERR_INVALID_BITCODE;
++        }
++
++        std::vector<NmAirFuncConstInfo> built(mod.func_constants.size());
++        for (size_t i = 0; i < mod.func_constants.size(); ++i) {
++            const auto &fc = mod.func_constants[i];
++            built[i].index = fc.index;
++            built[i].type = nm::air::encode_air_fc_type_str(fc.type_name);
++            built[i].required = fc.required ? 1u : 0u;
++            built[i].specialized = 0u;
++            std::snprintf(built[i].name, sizeof(built[i].name), "%s", fc.user_name.c_str());
++        }
++        if (built.empty()) {
+             return NM_AIR_OK;
+         }
+-    }
+-
+-    nm::air::AirModule mod;
+-    if (!nm::air::parse_air_bitcode(bc_ptr, bc_size, mod, err)) {
+-        return NM_AIR_ERR_INVALID_BITCODE;
+-    }
+-    if (!nm::air::parse_air_metadata(mod, err)) {
+-        return NM_AIR_ERR_INVALID_BITCODE;
+-    }
+-
+-    std::vector<NmAirFuncConstInfo> built(mod.func_constants.size());
+-    for (size_t i = 0; i < mod.func_constants.size(); ++i) {
+-        const auto &fc = mod.func_constants[i];
+-        built[i].index = fc.index;
+-        built[i].type = nm::air::encode_air_fc_type_str(fc.type_name);
+-        built[i].required = fc.required ? 1u : 0u;
+-        built[i].specialized = 0u;
+-        std::snprintf(built[i].name, sizeof(built[i].name), "%s", fc.user_name.c_str());
+-    }
+-    {
+-        std::lock_guard<std::mutex> lk(fc_cache.mu);
+-        if (fc_cache.map.size() >= 512u) fc_cache.map.clear();
+-        fc_cache.map.emplace(std::move(fc_key), built);
+-    }
+-    if (built.empty()) {
++
++        auto *arr = static_cast<NmAirFuncConstInfo *>(
++            std::calloc(built.size(), sizeof(NmAirFuncConstInfo)));
++        if (!arr) return NM_AIR_ERR_OUT_OF_MEMORY;
++        std::memcpy(arr, built.data(), built.size() * sizeof(NmAirFuncConstInfo));
++
++        *out_fcs = arr;
++        *out_count = static_cast<uint32_t>(built.size());
+         return NM_AIR_OK;
+-    }
+-
+-    auto *arr = static_cast<NmAirFuncConstInfo *>(
+-        std::calloc(built.size(), sizeof(NmAirFuncConstInfo)));
+-    if (!arr) return NM_AIR_ERR_OUT_OF_MEMORY;
+-    std::memcpy(arr, built.data(), built.size() * sizeof(NmAirFuncConstInfo));
+-
+-    *out_fcs = arr;
+-    *out_count = static_cast<uint32_t>(built.size());
+-    return NM_AIR_OK;
++    });
+ }
+ 
+ void nm_air_metallib_free_function_constants(NmAirFuncConstInfo *fcs) {

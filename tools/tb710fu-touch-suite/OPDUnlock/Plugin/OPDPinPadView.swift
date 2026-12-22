@@ -73,15 +73,29 @@ struct OPDUnlockStatusModel {
     }
 }
 
-// MARK: - Native Wallpaper Backdrop Loader (fast downscaled thumbnail, <=30 ms)
+// MARK: - Native wallpaper backdrop
 
-private func loadLockscreenBackdrop() -> CGImage? {
-    let candidates = [
+// Only immutable system wallpaper candidates are shared. Serialize first use
+// off the main actor and keep at most one decoded thumbnail. A missing image
+// can be retried, and memory pressure may evict the cached CGImage.
+private actor SystemBackdrop {
+    static let shared = SystemBackdrop()
+    private let cache = NSCache<NSString, CGImage>()
+
+    func image(load: @Sendable () -> CGImage?) -> CGImage? {
+        if let hit = cache.object(forKey: "wallpaper") { return hit }
+        guard let decoded = load() else { return nil }
+        cache.setObject(decoded, forKey: "wallpaper", cost: decoded.bytesPerRow * decoded.height)
+        return decoded
+    }
+}
+
+private func loadLockscreenBackdrop(_ candidates: [String] = [
         "/System/Library/Desktop Pictures/.wallpapers/Sonoma Horizon/Sonoma Horizon.heic",
         "/System/Library/Desktop Pictures/Sonoma.heic",
         "/System/Library/Desktop Pictures/Mac Blue.heic",
         "/System/Library/Desktop Pictures/Radial Sky Blue.heic",
-    ]
+    ]) -> CGImage? {
     for path in candidates {
         let url = URL(fileURLWithPath: path)
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { continue }
@@ -502,7 +516,9 @@ struct OPDUnlockRootView: View {
         .ignoresSafeArea()
         .task {
             guard backdrop == nil else { return }
-            let image = await Task.detached(priority: .utility) { loadLockscreenBackdrop() }.value
+            let image = await Task.detached(priority: .utility) {
+                await SystemBackdrop.shared.image { loadLockscreenBackdrop() }
+            }.value
             if !Task.isCancelled, let image {
                 backdrop = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
             }

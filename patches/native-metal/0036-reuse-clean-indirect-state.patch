@@ -1,38 +1,37 @@
 Subject: [TB710FU] Avoid preparing empty Metal state bundles on repeated indirect draws
 
 Origin-Commit: 320b422696fe704dd0bde006fc1acd1988bf3eb0
-Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
+Upstream-Ref: UniXNU/NativeMetal@24d15979cf470f90b312c2c5db42f41a80638e0b
 
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-@@ -33917,6 +33917,41 @@
+@@ -34587,6 +34587,40 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
  }
  @end
-
+ 
 +// The ordinary and no-change paths must agree on the address table,
 +// shader reflection, argument buffers and per-stage dirty bits.
 +struct NMV2DrawBindingNeeds {
 +    uint32_t vertexMask, fragmentMask;
-+    BOOL addressTable, vertex, fragment;
++    BOOL vertex, fragment;
 +};
 +static inline NMV2DrawBindingNeeds nm_v2_draw_binding_needs(__unsafe_unretained NMV2RenderCommandEncoder *enc) {
 +    __unsafe_unretained NMV2RenderPipelineState *pso = enc->_pipeline;
-+    const BOOL vertexAddressTable = pso->_vertexFunction && pso->_vertexFunction->_usesBufferVaTable;
-+    const uint32_t vsReflBufMask = (vertexAddressTable || nm_v2_disable_bindless_skip())
++    const uint32_t vsReflBufMask = (nm_v2_disable_bindless_skip() || pso->_vsUsesBufferVaTable)
 +        ? 0xFFFFFFFFu : (pso->_fsUsesDescSet1 ? pso->_vsUsedBufSlotMask : pso->_usedBufSlotMask);
-+    const uint32_t fsReflBufMask = nm_v2_disable_bindless_skip()
++    const uint32_t fsReflBufMask = (nm_v2_disable_bindless_skip() || pso->_fsUsesBufferVaTable)
 +        ? 0xFFFFFFFFu : (pso->_fsUsesDescSet1 ? pso->_fsUsedBufSlotMask : pso->_usedBufSlotMask);
-+    const BOOL vsZeroBindless = !vertexAddressTable &&
++    const BOOL vsZeroBindless =
 +        !nm_v2_disable_bindless_skip() && pso->_fsUsesDescSet1 &&
 +        pso->_vsHasBindingReflection && pso->_vsHasReflectedSlotMask &&
-+        !pso->_vsUsesArgbufSlots &&
++        !pso->_vsUsesArgbufSlots && !pso->_vsUsesBufferVaTable &&
 +        (pso->_vsReflectedSlotMask[0] | pso->_vsReflectedSlotMask[1] |
 +         pso->_vsReflectedSlotMask[2] | pso->_vsReflectedSlotMask[3]) == 0ULL &&
 +        pso->_vsInlineSamplerCount == 0u && pso->_vsArgbufTpPtrCount == 0u;
 +    const BOOL fsZeroBindless =
 +        !nm_v2_disable_bindless_skip() && pso->_fsUsesDescSet1 &&
 +        pso->_fsHasBindingReflection && pso->_fsHasReflectedSlotMask &&
-+        !pso->_fsUsesArgbufSlots &&
++        !pso->_fsUsesArgbufSlots && !pso->_fsUsesBufferVaTable &&
 +        (pso->_fsReflectedSlotMask[0] | pso->_fsReflectedSlotMask[1] |
 +         pso->_fsReflectedSlotMask[2] | pso->_fsReflectedSlotMask[3]) == 0ULL &&
 +        pso->_fsInlineSamplerCount == 0u && pso->_fsArgbufTpPtrCount == 0u &&
@@ -41,43 +40,41 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
 +        (nm_v2_disable_bindless_skip() || enc->_vsBindlessDirty || !enc->_hasEmittedVsBindless || ((enc->_vsDirtyBufMask & vsReflBufMask) != 0u));
 +    const BOOL needFsBindless = !fsZeroBindless &&
 +        (nm_v2_disable_bindless_skip() || enc->_fsBindlessDirty || !enc->_hasEmittedFsBindless || ((enc->_fsDirtyBufMask & fsReflBufMask) != 0u));
-+    return {vsReflBufMask, fsReflBufMask, vertexAddressTable, needVsBindless, needFsBindless};
++    return {vsReflBufMask, fsReflBufMask, needVsBindless, needFsBindless};
 +}
 +
  @implementation NMV2RenderCommandEncoder
  + (const char *)nmV2ReferenceIOGPUClassName { return "IOGPUMetalRenderCommandEncoder"; }
  - (id<MTLDevice>)device { return _cmdBuf ? _cmdBuf->_device : nil; }
-@@ -35311,11 +35346,10 @@
+@@ -35917,10 +35951,9 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
          bnd.stencil_back_ref = _stencilBackRef;
      }
-
--    const BOOL vertexAddressTable = _pipeline->_vertexFunction && _pipeline->_vertexFunction->_usesBufferVaTable;
--    const uint32_t vsReflBufMask = (vertexAddressTable || nm_v2_disable_bindless_skip())
+ 
+-    const uint32_t vsReflBufMask = (nm_v2_disable_bindless_skip() || _pipeline->_vsUsesBufferVaTable)
 -        ? 0xFFFFFFFFu : (_pipeline->_fsUsesDescSet1 ? _pipeline->_vsUsedBufSlotMask : _pipeline->_usedBufSlotMask);
--    const uint32_t fsReflBufMask = nm_v2_disable_bindless_skip()
+-    const uint32_t fsReflBufMask = (nm_v2_disable_bindless_skip() || _pipeline->_fsUsesBufferVaTable)
 -        ? 0xFFFFFFFFu : (_pipeline->_fsUsesDescSet1 ? _pipeline->_fsUsedBufSlotMask : _pipeline->_usedBufSlotMask);
 +    const auto needs = nm_v2_draw_binding_needs(self);
-+    const BOOL vertexAddressTable = needs.addressTable;
 +    const uint32_t vsReflBufMask = needs.vertexMask;
 +    const uint32_t fsReflBufMask = needs.fragmentMask;
      const uint64_t vsReflTexLo = nm_v2_disable_bindless_skip()
          ? ~0ULL : (_pipeline->_fsUsesDescSet1 ? _pipeline->_vsUsedTexSlotMaskLo : _pipeline->_usedTexSlotMaskLo);
      const uint64_t vsReflTexHi = nm_v2_disable_bindless_skip()
-@@ -35328,25 +35362,8 @@
+@@ -35933,25 +35966,8 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
          ? (uint16_t)0xFFFFu : (_pipeline->_fsUsesDescSet1 ? _pipeline->_vsUsedSampSlotMask : _pipeline->_usedSampSlotMask);
      const uint16_t fsReflSampMask = nm_v2_disable_bindless_skip()
          ? (uint16_t)0xFFFFu : (_pipeline->_fsUsesDescSet1 ? _pipeline->_fsUsedSampSlotMask : _pipeline->_usedSampSlotMask);
--    const BOOL vsZeroBindless = !vertexAddressTable &&
+-    const BOOL vsZeroBindless =
 -        !nm_v2_disable_bindless_skip() && _pipeline->_fsUsesDescSet1 &&
 -        _pipeline->_vsHasBindingReflection && _pipeline->_vsHasReflectedSlotMask &&
--        !_pipeline->_vsUsesArgbufSlots &&
+-        !_pipeline->_vsUsesArgbufSlots && !_pipeline->_vsUsesBufferVaTable &&
 -        (_pipeline->_vsReflectedSlotMask[0] | _pipeline->_vsReflectedSlotMask[1] |
 -         _pipeline->_vsReflectedSlotMask[2] | _pipeline->_vsReflectedSlotMask[3]) == 0ULL &&
 -        _pipeline->_vsInlineSamplerCount == 0u && _pipeline->_vsArgbufTpPtrCount == 0u;
 -    const BOOL fsZeroBindless =
 -        !nm_v2_disable_bindless_skip() && _pipeline->_fsUsesDescSet1 &&
 -        _pipeline->_fsHasBindingReflection && _pipeline->_fsHasReflectedSlotMask &&
--        !_pipeline->_fsUsesArgbufSlots &&
+-        !_pipeline->_fsUsesArgbufSlots && !_pipeline->_fsUsesBufferVaTable &&
 -        (_pipeline->_fsReflectedSlotMask[0] | _pipeline->_fsReflectedSlotMask[1] |
 -         _pipeline->_fsReflectedSlotMask[2] | _pipeline->_fsReflectedSlotMask[3]) == 0ULL &&
 -        _pipeline->_fsInlineSamplerCount == 0u && _pipeline->_fsArgbufTpPtrCount == 0u &&
@@ -91,9 +88,9 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
      BOOL preparedVsBindless = NO;
      BOOL preparedFsBindless = NO;
      if (needVsBindless || needFsBindless) {
-@@ -36359,5 +36376,37 @@
+@@ -37001,6 +37017,38 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
  }
-
+ 
  - (BOOL)_flushDrawState {
 +    NM_CPUPROF_SCOPE(kNmProfDraw);
 +    // Only the two indirect entry points use this wrapper. Each draw still
@@ -129,3 +126,4 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
 +    }
      return [self _flushDrawStateAndCommitDraw:nullptr];
  }
+ 

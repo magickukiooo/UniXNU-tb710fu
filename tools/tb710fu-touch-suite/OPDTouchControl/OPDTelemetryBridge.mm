@@ -25,6 +25,32 @@
 @implementation OPDCoreTelemetrySample @end
 @implementation OPDTelemetryHistoryPoint @end
 
+static void readTbPower(OPDCoreTelemetrySample *s, NSDictionary *d) {
+    s.batValid = d[@"CurrentCapacity"] != nil;
+    s.socPct = [d[@"CurrentCapacity"] unsignedIntValue];
+    s.batTempC = [d[@"Temperature"] doubleValue] / 100.0;
+    if (s.batTempC > 0.1) s.tsensMaxC = s.batTempC;
+    s.usbOnline = [d[@"ExternalConnected"] boolValue];
+    s.vbatMv = [d[@"Voltage"] intValue];
+    // IOKit may export a discharging InstantAmperage as an unsigned 32-bit number.
+    NSNumber *current = d[@"InstantAmperage"];
+    s.ibatMa = (int32_t)current.unsignedIntValue;
+    NSNumber *batteryValid = d[@"Tb710fuBatteryPowerValid"];
+    s.batteryPowerValid = current && s.vbatMv > 0 && (!batteryValid || batteryValid.boolValue);
+    if (s.batteryPowerValid) {
+        s.powerMw = (int32_t)((int64_t)s.vbatMv * s.ibatMa / 1000);
+        s.dischg = s.ibatMa < 0;
+        s.batteryCharging = s.usbOnline && s.ibatMa > 0 && [d[@"IsCharging"] boolValue];
+    }
+    s.vbusMv = [d[@"Tb710fuUsbInputVoltageMv"] intValue];
+    NSNumber *input = d[@"Tb710fuUsbInputCurrentMa"];
+    s.ibusMa = input.intValue;
+    NSNumber *inputValid = d[@"Tb710fuUsbInputPowerValid"];
+    // Older builds also use zero for a missing USB-current reading.
+    s.usbInputPowerValid = s.usbOnline && input && s.vbusMv > 0 && s.ibusMa >= 0 &&
+        (inputValid ? inputValid.boolValue : s.ibusMa > 0);
+}
+
 static constexpr NSUInteger kMaxHistoryPoints = 900; // 15 min @ 1 Hz (~86 KiB)
 
 static const char *const kTsensNames[49] = {
@@ -359,6 +385,7 @@ static const char *const kTsensNames[49] = {
                         @(OPD_SMMU_FSR_UNAVAILABLE), @(OPD_SMMU_FSR_UNAVAILABLE), @(OPD_SMMU_FSR_UNAVAILABLE),
                         @(OPD_SMMU_FSR_UNAVAILABLE)];
         if (isTb) {
+            s.tbPower = YES;
             CGDisplayModeRef dm = CGDisplayCopyDisplayMode(CGMainDisplayID());
             double hz = dm ? CGDisplayModeGetRefreshRate(dm) : 144.0;
             if (dm) CGDisplayModeRelease(dm);
@@ -390,23 +417,11 @@ static const char *const kTsensNames[49] = {
             if (sysctlbyname("kern.tb710fu_no_sleep", &ns, &nsSz, NULL, 0) == 0) s.hallEnable = (ns == 0);
             s.rtcValid = YES;
             // Read live battery telemetry from Tb710fuBattery (IOPMPowerSource)
-            io_service_t pwr = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMPowerSource"));
+            io_service_t pwr = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("Tb710fuBattery"));
             if (pwr) {
                 CFMutableDictionaryRef props = NULL;
                 if (IORegistryEntryCreateCFProperties(pwr, &props, kCFAllocatorDefault, 0) == KERN_SUCCESS && props) {
-                    NSDictionary *d = (__bridge_transfer NSDictionary *)props;
-                    s.batValid = YES;
-                    s.socPct = [d[@"CurrentCapacity"] unsignedIntValue];
-                    s.vbatMv = [d[@"Voltage"] intValue];
-                    int64_t rawMa = [d[@"InstantAmperage"] longLongValue];
-                    s.ibatMa = (int32_t)rawMa;
-                    s.powerMw = (int32_t)(((int64_t)s.vbatMv * llabs(rawMa)) / 1000LL);
-                    s.batTempC = [d[@"Temperature"] doubleValue] / 100.0;
-                    s.usbOnline = [d[@"ExternalConnected"] boolValue];
-                    BOOL isChg = [d[@"IsCharging"] boolValue];
-                    s.dischg = (!isChg && !s.usbOnline) || (rawMa < 0);
-                    s.vbusMv = [d[@"Tb710fuUsbInputVoltageMv"] intValue];
-                    if (s.batTempC > 0.1) s.tsensMaxC = s.batTempC;
+                    readTbPower(s, (__bridge_transfer NSDictionary *)props);
                 }
                 IOObjectRelease(pwr);
             }
@@ -499,7 +514,8 @@ static const char *const kTsensNames[49] = {
 
     OPDTelemetryHistoryPoint *pt = [[OPDTelemetryHistoryPoint alloc] init];
     pt.timestamp = [NSDate timeIntervalSinceReferenceDate];
-    pt.powerW = fabs((double)s.powerMw) / 1000.0;
+    pt.powerW = s.tbPower ? (s.batteryPowerValid ? s.powerMw / 1000.0 : NAN)
+                          : fabs((double)s.powerMw) / 1000.0;
     pt.tsensMaxC = s.tsensMaxC;
     pt.cpuUsagePct = s.cpuTotalUsage * 100.0;
     pt.gpuBusyPct = (double)s.gpuBusyPct;

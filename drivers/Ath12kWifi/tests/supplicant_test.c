@@ -24,7 +24,8 @@ static const u8 station[6] = {2,1,2,3,4,5}, ap[6] = {2,6,7,8,9,10};
 static const u8 ssid[] = "offline-wpa";
 static size_t gtk_len = 16;
 static u8 rsn[] = {0x30,0x14,1,0,0,0x0f,0xac,4,1,0,0,0x0f,0xac,4,1,0,0,0x0f,0xac,2,0,0};
-static const u8 password[] = "offline-passphrase";
+/* Include a quote, a backslash and a UTF-8 sequence to exercise profile transport. */
+static const u8 password[] = "offline-\"\\-\xe6\xb5\x8b";
 static int user_fd, kernel_fd, stopping, finished;
 static _Atomic unsigned ptk_installs, gtk_installs, m2_seen, m4_seen, rekey_seen, authorized, wrong_key_reports;
 static uint64_t session = 0x123456789abULL, generation = 30;
@@ -358,6 +359,9 @@ static void autoselect_start(void *unused, void *unused2)
   assert(installed->ssid_len == sizeof(ssid) - 1 &&
          !os_memcmp(installed->ssid, ssid, sizeof(ssid) - 1));
   assert(installed->key_mgmt & WPA_KEY_MGMT_PSK);
+  assert(installed->key_mgmt & WPA_KEY_MGMT_FT_PSK);
+  assert(installed->key_mgmt & WPA_KEY_MGMT_SAE);
+  assert(installed->key_mgmt & WPA_KEY_MGMT_FT_SAE);
   assert(installed->psk_set);
   /* It is the selected profile, so upstream drives the association itself. */
   assert(supplicant->current_ssid == installed);
@@ -410,6 +414,7 @@ static void check(void *unused, void *unused2)
              !os_memcmp(supplicant->current_ssid->bssid, ap, ETH_ALEN));
     }
     if (open_network) {
+      assert(supplicant->current_ssid->key_mgmt & WPA_KEY_MGMT_OWE);
       assert(!ptk_installs && !gtk_installs && !m2_seen && !m4_seen && !rekey_seen && authorized);
       power_on_keeps_the_link();
       passed = 1; eloop_terminate(); return;

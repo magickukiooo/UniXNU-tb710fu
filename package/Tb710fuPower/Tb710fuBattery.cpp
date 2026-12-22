@@ -51,7 +51,7 @@ extern "C" void tb710fu_dp_altmode_update(uint8_t port, uint8_t orientation, uin
 // [9] notifications, [10] USB type (raw), [11] full mAh, [12] design mAh, [13] cycles,
 // [14] messages dropped (ring full) | ignored << 16, [15] send refusals
 extern "C" {volatile int32_t native_battery_stats[16];}
-// [0] capacity property (hundredths of a percent), [1..4] gauges, [5] temperature property, [6] current property
+// [0] capacity property (hundredths of a percent), [1..4] reserved, [5] temperature property, [6] current property
 // (uA, discharge positive), [7] valid field bits, [8] the field the last timeout skipped (-1 none), [9] charge
 // control limit (uA)
 extern "C" {volatile int32_t native_battery_raw[10];}
@@ -261,6 +261,9 @@ class Tb710fuBattery : public IOPMPowerSource {
                                     : (s.time_to_empty_min >= 0 ? s.time_to_empty_min : 0xffff));
         if (s.external_known && s.status_known) flag("FullyCharged", s.fully_charged);
         number("InstantAmperage", s.current_ma);
+        setProperty("Tb710fuPowerCycle", bm.cycles_done, 32);
+        setProperty("Tb710fuBatteryPowerValid", s.battery_power_valid ? kOSBooleanTrue : kOSBooleanFalse);
+        setProperty("Tb710fuUsbInputPowerValid", s.usb_power_valid ? kOSBooleanTrue : kOSBooleanFalse);
         setProperty("Tb710fuUsbInputVoltageMv", static_cast<uint32_t>(s.adapter_mv), 32);
         setProperty("Tb710fuUsbInputCurrentMa", static_cast<uint32_t>(s.adapter_ma), 32);
         setProperty("Tb710fuUsbCurrentMaxUa", static_cast<uint32_t>(s.usb_max_ua), 32);
@@ -288,10 +291,9 @@ class Tb710fuBattery : public IOPMPowerSource {
             OSNumber *fam = OSNumber::withNumber((unsigned long long)family, 32);
             if (fam) {adapter->setObject(kIOPMPSAdapterDetailsFamilyKey, fam); fam->release();}
             if (s.external) {
-                OSNumber *w = OSNumber::withNumber((unsigned long long)s.adapter_watts, 32),
-                         *mv = OSNumber::withNumber((unsigned long long)s.adapter_mv, 32),
+                // Instantaneous input draw cannot establish the adapter's rated wattage.
+                OSNumber *mv = OSNumber::withNumber((unsigned long long)s.adapter_mv, 32),
                          *ma = OSNumber::withNumber((unsigned long long)(s.usb_max_ua > 0 ? s.usb_max_ua / 1000 : s.adapter_ma), 32);
-                if (w) {adapter->setObject(kIOPMPSAdapterDetailsWattsKey, w); w->release();}
                 if (mv) {adapter->setObject(kIOPMPSAdapterDetailsVoltage, mv); mv->release();}
                 if (ma) {adapter->setObject(kIOPMPSAdapterDetailsAmperageKey, ma); ma->release();}
             }
@@ -496,19 +498,17 @@ extern "C" void tb710fu_battery_report(void)
            hasSampleFields(sample.valid, (1u << BmUsbOnline) | (1u << BmStatus)) ? s.charging : -1);
     printf("TB710FU power: adapter_type=%d source_w=%d usb_max_ua=%d usb_limit_ua=%d pd_verified=%d input_suspended=%d\n",
            s.adapter_type, s.source_watts, s.usb_max_ua, s.usb_limit_ua, s.pd_verified, s.input_suspended);
-    if (hasSampleFields(sample.valid, (1u << BmPresent) | (1u << BmVoltage) | (1u << BmCurrent)) &&
-        s.present && s.voltage_mv > 0) {
+    if (s.battery_power_valid) {
         printf("TB710FU power: battery_mv=%d battery_ma=%d battery_mw=%lld (negative=discharge)\n",
                s.voltage_mv, s.current_ma, (long long)s.voltage_mv * s.current_ma / 1000);
     } else {
         printf("TB710FU power: battery sample unavailable\n");
     }
-    if (hasSampleFields(sample.valid, (1u << BmUsbOnline) | (1u << BmUsbVoltage) | (1u << BmUsbCurrent)) &&
-        s.external && s.adapter_mv > 0) {
+    if (s.usb_power_valid) {
         printf("TB710FU power: usb_mv=%d usb_ma=%d usb_mw=%lld\n",
                s.adapter_mv, s.adapter_ma, (long long)s.adapter_mv * s.adapter_ma / 1000);
     } else {
-        printf("TB710FU power: USB input sample unavailable\n");
+        printf("TB710FU power: USB input sample unavailable (mv=%d ma=%d)\n", s.adapter_mv, s.adapter_ma);
     }
 }
 

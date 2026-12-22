@@ -1336,6 +1336,9 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '        gopDirectPipeline=(pipeMode!=0);\n'
          '        unsigned irqMode=1;PE_parse_boot_argn("gop-fence-irq",&irqMode,sizeof(irqMode));\n'
          '        gopFenceIrq=(irqMode!=0);\n'
+         '        unsigned edgeMode=1;PE_parse_boot_argn("gop-fence-edge",&edgeMode,sizeof(edgeMode));\n'
+         '        gopFenceEdge=(edgeMode==1);\n'
+         '        nanoseconds_to_absolutetime(8000000ull,&tbFenceWatchdog);\n'
          '        unsigned latchMode=1;PE_parse_boot_argn("gop-latch-2stage",&latchMode,sizeof(latchMode));\n'
          '        tbTwoStage=(latchMode!=0);\n'
          '        nanoseconds_to_absolutetime(300000ull,&tbLatchLead);\n'
@@ -1643,6 +1646,7 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          'volatile uint32_t native_legacy_scan_return[3];\n'
          'volatile uint32_t native_legacy_frame_lag[8];\n'
          'volatile uint64_t native_legacy_pipe_stats[8];\n'
+         'volatile uint64_t native_legacy_fwait_stats[12];\n'
          'volatile uint64_t native_legacy_e1_stats[8];\n'
          '}\n'),
         ('    struct DirectSlot {OSObject *surface;IOMemoryDescriptor *memory;uint32_t iova;uint64_t used,physical;};\n',
@@ -1688,6 +1692,11 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '    uint16_t e1Flags=0;\n'
          '    uint64_t e1StartUs=0,e1SurfReadyUs=0;\n'
          '    IOInterruptEventSource *fenceWakeSource=nullptr;\n'
+         '    bool gopFenceEdge=false,tbFenceEarly=false;\n'
+         '    unsigned tbFenceStartHz=0;\n'
+         '    uint64_t tbFenceWatchdog=0,tbFenceDeadline=0,tbFenceCallbackAt=0;\n'
+         '    enum FenceCheck { OtherCheck, WakeCheck, TimerCheck, EdgeCheck };\n'
+         '    FenceCheck tbFenceCheck=OtherCheck;\n'
          '    struct Taken { const OriginalLegacySwapRequest *request; uint64_t seq; };\n'
          '    Taken takenSwaps[8];\n'
          '    uint64_t takeSeq=0;\n'
@@ -1763,11 +1772,76 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '    }\n'
          '    static void fenceWakeCallback(void *ctx) {\n'
          '        auto *d=static_cast<NativeLegacyDisplay *>(ctx);\n'
-         '        if(d && d->fenceWakeSource)d->fenceWakeSource->interruptOccurred(nullptr,nullptr,0);\n'
+         '        if(!d || !d->fenceWakeSource)return;\n'
+         '        __atomic_store_n(&d->tbFenceCallbackAt,mach_absolute_time(),__ATOMIC_RELEASE);\n'
+         '        d->fenceWakeSource->interruptOccurred(nullptr,nullptr,0);\n'
          '    }\n'
          '    static void fenceWakeFired(OSObject *owner,IOInterruptEventSource *,int) {\n'
-         '        static_cast<NativeLegacyDisplay *>(owner)->fenceTick(true);\n'
+         '        auto *d=static_cast<NativeLegacyDisplay *>(owner);\n'
+         '        const uint64_t at=__atomic_exchange_n(&d->tbFenceCallbackAt,0ull,__ATOMIC_ACQUIRE);\n'
+         '        if(at) {\n'
+         '            uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-at,&ns);\n'
+         '            native_legacy_fwait_stats[6]=native_legacy_fwait_stats[6]+1;\n'
+         '            native_legacy_fwait_stats[7]=native_legacy_fwait_stats[7]+ns/1000;\n'
+         '        }\n'
+         '        d->fenceTick(true);\n'
          '    }\n'
+         """    // IRQ is primary. Only a fresh high-refresh edge can justify one earlier
+    // check. Keep the original watchdog until it expires. A late callback
+    // already performs that check, so never queue a second one in the past.
+    void tbArmFenceTimer(bool firstDirect) {
+        tbFenceEarly=false;
+        if(tbFenceDeadline) {
+            if(mach_absolute_time()<tbFenceDeadline) {
+                fenceTimer->wakeAtTime(tbFenceDeadline);
+            } else {
+                tbFenceDeadline=0;
+                fenceTimer->setTimeoutUS(8000);
+            }
+            return;
+        }
+        if(gopFenceEdge && firstDirect && !latchRequest && native_legacy_vblank_active() &&
+           (tbFenceStartHz==120 || tbFenceStartHz==144) && tbFenceStartHz==vsyncHz &&
+           native_legacy_vblank_hz()==vsyncHz && vsyncInterval>tbLatchLead) {
+            const uint64_t edge=native_legacy_vblank_edge(),now=mach_absolute_time();
+            if(edge && edge<now && now-edge<vsyncInterval-tbLatchLead) {
+                const uint64_t delay=vsyncInterval-tbLatchLead-(now-edge);
+                // Leave at least half a watchdog for normal IRQ delivery, and
+                // avoid clustering a second timer right next to the watchdog.
+                if(delay>=tbFenceWatchdog/2 && delay+tbLatchLead<tbFenceWatchdog) {
+                    tbFenceDeadline=now+tbFenceWatchdog;
+                    tbFenceEarly=true;
+                    fenceTimer->wakeAtTime(now+delay);
+                    return;
+                }
+            }
+        }
+        fenceTimer->setTimeoutUS(8000);
+    }
+    FenceCheck tbFenceTimerCheck() {
+        const bool early=tbFenceEarly && mach_absolute_time()<tbFenceDeadline;
+        tbFenceEarly=false;
+        if(!early)tbFenceDeadline=0;
+        return early?EdgeCheck:TimerCheck;
+    }
+    void tbNoteFenceWait(const OriginalLegacySwapRequest *request,uint64_t ns,FenceCheck check) {
+        auto *s=native_legacy_fwait_stats;
+        s[0]=s[0]+1;s[1]=s[1]+ns/1000;
+        const unsigned hz=tbFenceStartHz;
+        if((hz==60 || hz==120 || hz==144) && hz==native_legacy_vblank_hz()) {
+            s[2]=s[2]+1;
+            if(ns>1000000000ull/hz)s[3]=s[3]+1;
+        }
+        const uint64_t accepted=validatedMachAt(request);
+        if(accepted && accepted<=fenceSince) {
+            uint64_t pre=0;absolutetime_to_nanoseconds(fenceSince-accepted,&pre);
+            s[4]=s[4]+1;s[5]=s[5]+pre/1000;
+        }
+        if(check==EdgeCheck)s[9]=s[9]+1;
+        if(check==TimerCheck)s[10]=s[10]+1;
+        if(check==WakeCheck)s[11]=s[11]+1;
+    }
+"""
          '    bool presentNotDue(const OriginalLegacySwapRequest *request) {\n'
          '        if(!gopTimedPresent || !request || !vsyncInterval || (!vsyncArmed && !latchRequest))return false;\n'
          '#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS\n'
@@ -1841,8 +1915,10 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '    void fenceTick() {transferred=false;kickSwapQueue();}\n',
          '    bool gpuWrote(const OriginalLegacySwapRequest *request,const DirectSlot *slot=nullptr) {\n'
          '        traceGpuComplete=false;\n'
+         '        const FenceCheck check=tbFenceCheck;tbFenceCheck=OtherCheck;\n'
          '        if(fenceFor!=request) {\n'
          '            disarmFenceWatch();\n'
+         '            tbFenceEarly=false;tbFenceDeadline=0;\n'
          '            fenceFor=request;fenceTarget=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;\n'
          '            e1HaveSurf=false;e1SurfTarget[0]=e1SurfTarget[1]=0;e1SurfEpoch=0;\n'
          '            e1Flags=0;e1StartUs=0;e1SurfReadyUs=0;\n'
@@ -1909,6 +1985,7 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '                native_legacy_direct[10]=native_legacy_direct[10]+us;\n'
          '                if(us>native_legacy_direct[11])native_legacy_direct[11]=us;\n'
          '                if(us>=8000)native_legacy_direct[13]=native_legacy_direct[13]+1;\n'
+         '                tbNoteFenceWait(request,ns,check);\n'
          '            }\n'
          '            if(gopSurfaceFence && e1HaveSurf && !globalDone) {\n'
          '                native_legacy_e1_stats[5]=native_legacy_e1_stats[5]+1;\n'
@@ -1923,8 +2000,10 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '        }\n'
          # Origin-Commit: UniXNU/GopFramebuffer@f76861825ce2a9903c614cb03d9d942b2a2d8f71
          # Announce demand once, as soon as the first fence check fails.
-         '        if(!fenceSince) {\n'
+         '        const bool firstWait=!fenceSince;\n'
+         '        if(firstWait) {\n'
          '            fenceSince=mach_absolute_time();native_legacy_direct[9]=native_legacy_direct[9]+1;stat(6);note(2,-1,request);\n'
+         '            tbFenceStartHz=native_legacy_vblank_hz();\n'
          '            if(&native_adreno_display_fence_wait)native_adreno_display_fence_wait();\n'
          '        }\n'
          '        uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-fenceSince,&ns);\n'
@@ -1938,9 +2017,11 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '        if(useIrq) {\n'
          '            const bool useSurf=gopSurfaceFence && e1HaveSurf && !(e1Flags&((1u<<0)|(1u<<4)));\n'
          '            fenceWatchArmed=true;\n'
-         '            fenceTimer->setTimeoutUS(8000);\n'
+         '            tbArmFenceTimer(firstWait && slot);\n'
          '            native_adreno_arm_display_watch(e1SurfTarget[0],e1SurfTarget[1],fenceTarget,useSurf);\n'
          '        } else {\n'
+         '            tbFenceEarly=false;\n'
+         '            if(tbFenceDeadline && tbFenceDeadline<=mach_absolute_time())tbFenceDeadline=0;\n'
          '            fenceTimer->setTimeoutUS(200);\n'
          '        }\n'
          '        return false;\n'
@@ -1948,11 +2029,15 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '    static void fenceFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->fenceTick(false);}\n'
          '    void fenceTick(bool fromIrq=false) {\n'
          '        if(!fenceFor && !stagedRequest && !transferred)return;\n'
+         '        tbFenceCheck=OtherCheck;\n'
          '        if(fromIrq) {\n'
+         '            tbFenceCheck=WakeCheck;\n'
          '            if(fenceTimer)fenceTimer->cancelTimeout();\n'
          '            fenceWatchArmed=false;\n'
          '            if(fenceFor)native_legacy_pipe_stats[2]=native_legacy_pipe_stats[2]+1;\n'
          '        } else if(fenceWatchArmed) {\n'
+         '            tbFenceCheck=tbFenceTimerCheck();\n'
+         '            if(tbFenceCheck==EdgeCheck && fenceFor)native_legacy_fwait_stats[8]=native_legacy_fwait_stats[8]+1;\n'
          '            fenceWatchArmed=false;\n'
          '            if(&native_adreno_disarm_display_watch)native_adreno_disarm_display_watch();\n'
          '            if(fenceFor)native_legacy_pipe_stats[3]=native_legacy_pipe_stats[3]+1;\n'

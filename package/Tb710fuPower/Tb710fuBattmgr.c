@@ -6,11 +6,10 @@
  * status 0, health 1, present 2, charge type 3, capacity 4 (hundredths of a percent), SOH 5, OCV 6, voltage now 7
  * (uV), voltage max 8, current now 9 (uA, discharge positive), charge control limit 10 (uA), its max 11,
  * temperature 12 (hundredths of a degree), technology 13, charge counter 14 (uAh), cycle count 15, full design 16
- * (uAh), full 17 (uAh), model 18 (a string), time to full 19 (s), time to empty 20 (s), then the FAC family.
+ * (uAh), full 17 (uAh), model 18 (a string), time to full 19 (s), time to empty 20 (s).
  * USB: online 0, voltage now 1 (uV), voltage max 2, current now 3 (uA), current max 4, input current limit 5,
  * type 6, adapter type 7, moisture/real type/Type-C at 8..15.
- * Board (FAC ids, read only when they answer): battery authenticated 3, adapter type 7, PD adapter authenticated
- * 0x18, input suspended 0x2a, adapter watts 0x33, fuel gauges 0x8a/0x8b and 0xa6/0xa7, second cell 0xa5. */
+ * The unverified vendor-specific slots remain empty. See the header for the module evidence. */
 static const struct {uint8_t opcode, property, slow;} kFields[BmFields] = {
     [BmStatus] = {TB710FU_BATTMGR_OP_BATTERY_GET, 0, 0},
     [BmPresent] = {TB710FU_BATTMGR_OP_BATTERY_GET, 2, 0},
@@ -25,11 +24,6 @@ static const struct {uint8_t opcode, property, slow;} kFields[BmFields] = {
     [BmUsbCurrent] = {TB710FU_BATTMGR_OP_USB_GET, 3, 0},
     [BmTimeToEmpty] = {TB710FU_BATTMGR_OP_BATTERY_GET, 20, 0},
     [BmTimeToFull] = {TB710FU_BATTMGR_OP_BATTERY_GET, 19, 0},
-    /* the fuel gauges: remaining and full charge of each (mAh) */
-    [BmGauge1Remaining] = {TB710FU_BATTMGR_OP_BOARD_GET, 0x8a, 0},
-    [BmGauge1Full] = {TB710FU_BATTMGR_OP_BOARD_GET, 0x8b, 0},
-    [BmGauge2Remaining] = {TB710FU_BATTMGR_OP_BOARD_GET, 0xa6, 0},
-    [BmGauge2Full] = {TB710FU_BATTMGR_OP_BOARD_GET, 0xa7, 0},
     [BmFull] = {TB710FU_BATTMGR_OP_BATTERY_GET, 17, 1},
     [BmDesign] = {TB710FU_BATTMGR_OP_BATTERY_GET, 16, 1},
     [BmCycles] = {TB710FU_BATTMGR_OP_BATTERY_GET, 15, 1},
@@ -38,12 +32,6 @@ static const struct {uint8_t opcode, property, slow;} kFields[BmFields] = {
     [BmUsbMax] = {TB710FU_BATTMGR_OP_USB_GET, 4, 0},
     [BmChargeType] = {TB710FU_BATTMGR_OP_BATTERY_GET, 3, 0},
     [BmCtrlLimit] = {TB710FU_BATTMGR_OP_BATTERY_GET, 10, 0},
-    [BmRealType] = {TB710FU_BATTMGR_OP_BOARD_GET, 0x07, 0},
-    [BmPowerMax] = {TB710FU_BATTMGR_OP_BOARD_GET, 0x33, 0},
-    [BmPdVerified] = {TB710FU_BATTMGR_OP_BOARD_GET, 0x18, 0},
-    [BmAuthentic] = {TB710FU_BATTMGR_OP_BOARD_GET, 0x03, 1},
-    [BmSlaveAuthentic] = {TB710FU_BATTMGR_OP_BOARD_GET, 0xa5, 1},
-    [BmInputSuspend] = {TB710FU_BATTMGR_OP_BOARD_GET, 0x2a, 0},
 };
 #define NO_CYCLE 0xff
 
@@ -77,7 +65,8 @@ uint32_t tb710fu_battmgr_enable_request(uint8_t out[TB710FU_BATTMGR_ENABLE_BYTES
 
 static void skip_to_wanted(Tb710fuBattmgr *b)
 {
-    while (b->cursor < BmFields && kFields[b->cursor].slow && !b->slow_due) b->cursor++;
+    while (b->cursor < BmFields && (!kFields[b->cursor].opcode ||
+           (kFields[b->cursor].slow && !b->slow_due))) b->cursor++;
 }
 
 static void advance(Tb710fuBattmgr *b)
@@ -220,15 +209,11 @@ void tb710fu_battmgr_snapshot(const Tb710fuBattmgr *b, Tb710fuBatterySnapshot *s
     s->external_known = HAS(BmUsbOnline);
     s->status_known = HAS(BmStatus);
     s->external = HAS(BmUsbOnline) && V(BmUsbOnline) != 0;
-    const int gauges = HAS(BmGauge1Remaining) && HAS(BmGauge1Full) && HAS(BmGauge2Remaining) && HAS(BmGauge2Full);
-    const int64_t remaining = gauges ? (int64_t)(uint32_t)V(BmGauge1Remaining) + (uint32_t)V(BmGauge2Remaining) : 0;
-    const int64_t full = gauges ? (int64_t)(uint32_t)V(BmGauge1Full) + (uint32_t)V(BmGauge2Full) : 0;
-    int percent = full > 0 ? (int)((remaining * 100 + full / 2) / full) : HAS(BmCapacity) ? (V(BmCapacity) + 50) / 100 : 0;
+    const int percent = HAS(BmCapacity) ? (int)(((int64_t)V(BmCapacity) + 50) / 100) : 0;
     s->percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
-    s->charge_known = full > 0 || HAS(BmCapacity);
-    s->input_suspended = s->external && HAS(BmInputSuspend) ? (V(BmInputSuspend) != 0) : -1;
-    s->charging = s->external && status == 1 && s->input_suspended != 1 &&
-        (!HAS(BmCurrent) || V(BmCurrent) <= 0);
+    s->charge_known = HAS(BmCapacity);
+    s->input_suspended = -1;
+    s->charging = s->external && status == 1 && (!HAS(BmCurrent) || V(BmCurrent) <= 0);
     s->fully_charged = s->external && (status == 4 || s->percent == 100);
     s->critical = s->present && s->external_known && !s->external && s->percent <= 2;
     s->voltage_mv = HAS(BmVoltage) ? V(BmVoltage) / 1000 : 0;
@@ -246,20 +231,24 @@ void tb710fu_battmgr_snapshot(const Tb710fuBattmgr *b, Tb710fuBatterySnapshot *s
     s->time_to_full_min = HAS(BmTimeToFull) && V(BmTimeToFull) > 0 && V(BmTimeToFull) < 100 * 3600 ? V(BmTimeToFull) / 60 : -1;
     s->usb_limit_ua = s->external && HAS(BmUsbLimit) ? V(BmUsbLimit) : -1;
     s->usb_max_ua = s->external && HAS(BmUsbMax) ? V(BmUsbMax) : -1;
-    s->source_watts = s->external && HAS(BmPowerMax) && V(BmPowerMax) > 0 ? V(BmPowerMax) : -1;
-    s->pd_verified = s->external && HAS(BmPdVerified) ? (V(BmPdVerified) != 0) : -1;
+    s->source_watts = -1;
+    s->pd_verified = -1;
     if (s->external) {
         s->adapter_type = HAS(BmUsbAdapter) ? V(BmUsbAdapter) : HAS(BmUsbType) ? V(BmUsbType) : 0;
         s->adapter_mv = HAS(BmUsbVoltage) ? V(BmUsbVoltage) / 1000 : 0;
         s->adapter_ma = HAS(BmUsbCurrent) ? V(BmUsbCurrent) / 1000 : 0;
         if (s->adapter_mv < 0) s->adapter_mv = 0;
         if (s->adapter_ma < 0) s->adapter_ma = -s->adapter_ma;
-        s->adapter_watts = s->source_watts > 0 ? s->source_watts :
-            (int)(((int64_t)s->adapter_mv * s->adapter_ma + 500000) / 1000000);
     } else {
         s->adapter_type = 0;
-        s->adapter_mv = s->adapter_ma = s->adapter_watts = 0;
+        s->adapter_mv = s->adapter_ma = 0;
     }
+    s->battery_power_valid = HAS(BmPresent) && s->present && HAS(BmVoltage) &&
+        s->voltage_mv > 0 && HAS(BmCurrent);
+    /* Observed on PD: 8.56 V, USB_CURRENT_NOW=0, battery +4823 mA.
+     * CURRENT_MAX and INPUT_CURRENT_LIMIT cannot replace a missing measurement. */
+    s->usb_power_valid = (b->valid & (1u << BmUsbOnline)) && s->external &&
+        HAS(BmUsbVoltage) && s->adapter_mv > 0 && HAS(BmUsbCurrent) && s->adapter_ma > 0;
 #undef HAS
 #undef V
 }

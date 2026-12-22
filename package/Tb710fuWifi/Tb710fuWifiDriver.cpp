@@ -1478,7 +1478,7 @@ errno_t controlDisconnect(kern_ctl_ref, uint32_t, void *information)
      * guards on it. Re-attach, then clear the one-shot latch so the INFO reply
      * queues a fresh scan and re-arms the retry ladder. */
     uint64_t resumed = 0;
-    const int status = nw_wifi_control_attach(&resumed);
+    const int status = nw_wifi_control_attach_scanner(&resumed);
     if (status == NW_CONTROL_OK) {
         __atomic_store_n(&gCtrlSession, resumed, __ATOMIC_RELEASE);
         gCtrlScanQueued = false;
@@ -1498,10 +1498,6 @@ int controlReadMbuf(void *source, void *destination, size_t length)
 
 errno_t controlReceive(kern_ctl_ref, uint32_t, void *information, mbuf_t packet, int)
 {
-    if (!information) {
-        if (packet) mbuf_freem(packet);
-        return EINVAL;
-    }
     auto *owner = static_cast<ControlClient *>(information);
     const int status = nw_wifi_control_receive(owner->session, mbuf_pkthdr_len(packet), controlReadMbuf, packet);
     mbuf_freem(packet);
@@ -1510,13 +1506,11 @@ errno_t controlReceive(kern_ctl_ref, uint32_t, void *information, mbuf_t packet,
 
 void controlReceived(kern_ctl_ref, uint32_t, void *information, int)
 {
-    if (!information) return;
     nw_wifi_control_writable(static_cast<ControlClient *>(information)->session);
 }
 
 errno_t controlGetOption(kern_ctl_ref, uint32_t, void *information, int option, void *bytes, size_t *length)
 {
-    if (!information) return EINVAL;
     if (option != NW_CONTROL_GET_SESSION) return ENOPROTOOPT;
     if (!length) return EINVAL;
     if (!bytes || *length < sizeof(uint64_t)) {
@@ -1547,15 +1541,9 @@ int sendCtrlRequest(unsigned op)
         return NW_CONTROL_INVALID;
     }
     if (op == NW_CONTROL_SCAN) {
-        /* 1 wildcard SSID (33-byte record: len=0) + 22 standard 2.4/5 GHz channels (matching
-         * driver_sheng.c:135-138, staying well under ath12k's single-WMI-scan channel cap). */
+        /* No frequency hint: use the same filtered wiphy as the supplicant. */
         uint8_t wildcard[33] = {};
-        static const uint32_t freqs[] = {
-            2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462, 2467, 2472,
-            5180, 5200, 5220, 5240, 5745, 5765, 5785, 5805, 5825
-        };
-        if (nw_control_put(&b, NW_CONTROL_ATTR_SCAN_SSIDS, wildcard, sizeof(wildcard)) ||
-            nw_control_put(&b, NW_CONTROL_ATTR_SCAN_FREQUENCIES, freqs, sizeof(freqs))) {
+        if (nw_control_put(&b, NW_CONTROL_ATTR_SCAN_SSIDS, wildcard, sizeof(wildcard))) {
             return NW_CONTROL_INVALID;
         }
     }
@@ -1773,7 +1761,7 @@ int stageAth12k(uint32_t mode)
                 sheng_wifi_net_start(st.mac);
                 native_tb710fu_wifi_stats[0] = 5;
             }
-            const int arc = nw_wifi_control_attach(&gCtrlSession);
+            const int arc = nw_wifi_control_attach_scanner(&gCtrlSession);
             const int irc = (arc == NW_CONTROL_OK) ? sendCtrlRequest(NW_CONTROL_INFO) : arc;
             printf("TB710FU Wifi: ctrl attach rc=%d sess=%llu info rc=%d\n",
                    arc, (unsigned long long)gCtrlSession, irc);
@@ -1891,11 +1879,25 @@ extern "C" void tb710fu_wifi_cdc_command(const char *arg)
     if (!arg || !*arg || strcmp(arg, "status") == 0) {
         struct nw_wifi_status st = {};
         nw_wifi_status_get(&st);
-        printf("TB710FU Wifi: nw_stage=%u sta=%u res=%d mac=%02x:%02x:%02x:%02x:%02x:%02x ch=%u bss=%u frames=%u msi=%u\n",
-               nw_wifi_stats.stage, st.state, st.result,
-               st.mac[0], st.mac[1], st.mac[2], st.mac[3], st.mac[4], st.mac[5],
-               st.channels, nw_wifi_stats.bss_seen, nw_wifi_stats.frames, (unsigned)gMsiCount);
-        onScanDone();
+        unsigned band5 = 0;
+        for (unsigned i = 0; i < st.channels && i < NW_WIFI_MAX_CHANNELS; ++i)
+            if (st.channel_mhz[i] >= 5000 && st.channel_mhz[i] < 5925) ++band5;
+        printf("TB710FU Wifi: nw_stage=%u sta=%u res=%d ch=%u bss=%u frames=%u msi=%u freq_mhz=%u band5=%u\n",
+               nw_wifi_stats.stage, st.state, st.result, st.channels, nw_wifi_stats.bss_seen,
+               nw_wifi_stats.frames, (unsigned)gMsiCount, st.freq_mhz, band5);
+        printf("TB710FU Wifi: country=%.2s scan_seq=%u listed5=%u named5=%u skipped5=%u skip5=%u listed157=%u named157=%u\n",
+               st.alpha2, st.scan_seq, st.listed5, st.named5, st.skipped5, st.skip5, st.listed157, st.named157);
+        const auto readCounter = [](const uint32_t *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); };
+        const auto &d = nw_wifi_stats;
+        const unsigned tables = readCounter(&d.tables), finished = readCounter(&d.finished);
+        printf("TB710FU Wifi: tables=%u high_mhz=%u has6=%u table5=%u table157=%u\n",
+               tables, readCounter(&d.high_mhz), readCounter(&d.has6), readCounter(&d.table5), readCounter(&d.table157));
+        printf("TB710FU Wifi: attempts=%u finished=%u reason=%u foreign5=%u foreign157=%u rx5=%u rx157=%u\n",
+               readCounter(&d.attempts), finished, readCounter(&d.reason), readCounter(&d.foreign5),
+               readCounter(&d.foreign157), readCounter(&d.rx5), readCounter(&d.rx157));
+        if (st.last5_stage)
+            printf("TB710FU Wifi: last5 gen=%u mhz=%u stage=%u rc=%d match=%u skip=%u\n",
+                   st.last5_gen, st.last5_mhz, st.last5_stage, st.last5_rc, st.last5_match, st.last5_skip);
         return;
     }
     if (strcmp(arg, "scan") == 0) {

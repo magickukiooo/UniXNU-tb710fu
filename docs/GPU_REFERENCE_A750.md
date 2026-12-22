@@ -15,5 +15,5 @@ Verified hardware parameters for the TB710FU Adreno 750v2 (`Gen7.9.1`, `chipid =
 ## Driver Stack Architecture
 
 - **Kernel (`package/Tb710fuA750/`)**: Direct-ring GMU/HFI/SMMU bring-up, single-ring fence/submission tunnel, coordinated thermal DCVS (`84–91°C` soft taper, 578 MHz floor), and `IOGLBundleName=AppleMetalOpenGLRenderer`.
-- **Userland (`scripts/build-tb710fu-native-metal-v2.py`)**: Zero-Vulkan, zero-Turnip `UniXNU/NativeMetal` (`db624fa171b0a414a6fd400b20a479749941d123`) + compiler-only Mesa NIR/IR3 (`85fda3b36405`) + TB710FU patches `patches/native-metal/0001..0048`, packaged as `NGPUADD2` (`NativeAdrenoMetal.bundle`) with matching TrustCache.
+- **Userland (`scripts/build-tb710fu-native-metal-v2.py`)**: Zero-Vulkan, zero-Turnip `UniXNU/NativeMetal` (`24d15979cf470f90b312c2c5db42f41a80638e0b`) + compiler-only Mesa NIR/IR3 (`85fda3b36405`) + TB710FU patches `patches/native-metal/0001..0053`, packaged as `NGPUADD2` (`NativeAdrenoMetal.bundle`) with matching TrustCache.
 - **Key Guardrails**: Never copy SM8550 `ShengGmu` sequences or K80/iOS26 panel constants; keep userland Metal strictly free of Vulkan/Turnip/m2v runtime dependencies.

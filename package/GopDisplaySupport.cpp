@@ -446,6 +446,7 @@ extern volatile uint64_t native_legacy_c2_stats[8];
 extern volatile uint32_t native_legacy_scan_return[3];
 extern volatile uint32_t native_legacy_frame_lag[8];
 extern volatile uint64_t native_legacy_pipe_stats[8];
+extern volatile uint64_t native_legacy_fwait_stats[12];
 extern volatile uint64_t native_legacy_e1_stats[8];
 }
 
@@ -2046,6 +2047,17 @@ extern "C" void tb710fu_gop_display_report(void)
            (unsigned long long)native_legacy_pipe_stats[2], (unsigned long long)native_legacy_pipe_stats[3],
            (unsigned long long)native_legacy_pipe_stats[4], (unsigned long long)native_legacy_pipe_stats[5],
            (unsigned long long)native_legacy_pipe_stats[6], (unsigned long long)native_legacy_pipe_stats[7]);
+    // Completed waits and work-loop callback samples have independent denominators.
+    // The last three counts classify the recheck that actually observed completion.
+    const volatile uint64_t *fw = native_legacy_fwait_stats;
+    printf("TB710FU GopDisplay: fwait done=%llu waitus=%llu budget=%llu over=%llu "
+           "pre=%llu preus=%llu cb=%llu cbus=%llu edge=%llu hit=%llu timer=%llu irq=%llu\n",
+           (unsigned long long)fw[0], (unsigned long long)fw[1],
+           (unsigned long long)fw[2], (unsigned long long)fw[3],
+           (unsigned long long)fw[4], (unsigned long long)fw[5],
+           (unsigned long long)fw[6], (unsigned long long)fw[7],
+           (unsigned long long)fw[8], (unsigned long long)fw[9],
+           (unsigned long long)fw[10], (unsigned long long)fw[11]);
     printf("TB710FU GopDisplay: e1 q=%llu r0=%llu r1=%llu clean=%llu fb=%llu early=%llu saved=%llu max=%llu\n",
            (unsigned long long)native_legacy_e1_stats[0], (unsigned long long)native_legacy_e1_stats[1],
            (unsigned long long)native_legacy_e1_stats[2], (unsigned long long)native_legacy_e1_stats[3],

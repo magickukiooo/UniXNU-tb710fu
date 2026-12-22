@@ -8,11 +8,14 @@ per-draw ObjC++ static helper parameters __unsafe_unretained to avoid redundant
 ARC objc_retain/objc_release traffic in nm_v2_pack_ubo_or_stage and siblings.
 
 Origin-Commit: d3e08794c05c207106bf0d8666fc8c031d2db595
-Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
+Upstream-Ref: UniXNU/NativeMetal@24d15979cf470f90b312c2c5db42f41a80638e0b
+
+Preserve the optional XR10 board hooks between the helper definitions.
+The pool checks the purge history recorded by patch 0044 at deallocation.
 
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-@@ -2196,6 +2196,35 @@
+@@ -2193,6 +2193,35 @@
      uint64_t size;
  };
  
@@ -48,7 +51,7 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
  // nm03 P0-3: 256 KiB append-only IR3 shader binary slab (256B aligned, <=64 KiB shaders).
  static constexpr uint64_t kNMV2ShaderSlabBytes = 256ULL * 1024ULL;
  static constexpr uint64_t kNMV2ShaderSlabAlign = 256ULL;
-@@ -3226,6 +3255,9 @@
+@@ -3264,6 +3293,9 @@
      NSMutableArray<NMV2SmallBufferSlab *> *_idleSmallBufSlabs;
      std::vector<NMV2PendingSmallSlice> _pendingSmallBufSlices;
      std::atomic<bool> _hasPendingSmallSlices;
@@ -58,7 +61,7 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
      NMV2ShaderBinarySlab *_curShaderSlab;
      NMV2StateSegmentSlab *_curSdsSlab; // nm04a Pillar 2: protected by _smallBufLock
      std::unordered_multimap<uint64_t, NMV2SdsCacheEntry> _sdsDedup;
-@@ -3385,6 +3417,15 @@
+@@ -3423,6 +3455,15 @@
  - (void)_reapPendingSmallBufSlices;
  - (uint64_t)_trimIdleSmallBufferSlabsAtNs:(uint64_t)nowNs;
  - (void)_purgeSmallBufferSlabsForFault:(BOOL)faulted;
@@ -74,7 +77,7 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
  - (void)_releaseIdleShaderAndSdsSlabs;
  - (void)_trimShaderCachesForPressure:(BOOL)force;
  - (BOOL)_allocShaderBinaryBytes:(uint64_t)codeBytes
-@@ -5132,9 +5173,142 @@
+@@ -5217,9 +5258,142 @@
      return 0ULL;
  }
  
@@ -217,7 +220,7 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
      // Keep a strong reference across removal. Slab dealloc may enter the backend.
      __attribute__((objc_precise_lifetime)) NSArray<NMV2SmallBufferSlab *> *retired = nil;
      NMV2_LOCK_RAW(_smallBufLock) {
-@@ -5142,7 +5316,7 @@
+@@ -5227,7 +5401,7 @@
          NSUInteger n = 0;
          for (NMV2SmallBufferSlab *s in _idleSmallBufSlabs) {
              if (s->_idleDeadlineNs > nowNs) {
@@ -226,7 +229,7 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
                  break;
              }
              ++n;
-@@ -5342,11 +5516,21 @@
+@@ -5427,11 +5601,21 @@
  }
  
  - (void)_purgeSmallBufferSlabsForFault:(BOOL)faulted {
@@ -248,7 +251,7 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
          if (faulted) {
              _smallBufEpoch += 1ULL;
              _smallBufEpochAtomic.store(_smallBufEpoch, std::memory_order_release);
-@@ -5361,6 +5545,7 @@
+@@ -5446,6 +5630,7 @@
              [_idleSmallBufSlabs removeAllObjects];
          }
      }
@@ -256,7 +259,7 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
      oldSdsDedup.clear();
      oldSdsSlab = nil;
      evicted = nil;
-@@ -9214,6 +9399,16 @@
+@@ -9387,6 +9572,16 @@
          _smallBufEpochAtomic.store(_smallBufEpoch, std::memory_order_release);
          pendingSmall.swap(_pendingSmallBufSlices);
          _hasPendingSmallSlices.store(false, std::memory_order_release);
@@ -273,7 +276,7 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
          droppedActiveSlabs = [_activeSmallBufSlabs copy];
          [_activeSmallBufSlabs removeAllObjects];
          droppedIdleSlabs = [_idleSmallBufSlabs copy];
-@@ -9384,7 +9579,7 @@
+@@ -9559,7 +9754,7 @@
  static constexpr uint32_t kNMV2GlSelBrokerUnreg = 22u;
  static constexpr uint32_t kNMV2GlMaxDrawableDim = 16384u;
  
@@ -282,7 +285,7 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
  
  static mach_port_t nm_v2_iosurface_create_mach_port_no_usecount(IOSurfaceRef surf) {
      if (!surf) return MACH_PORT_NULL;
-@@ -9704,18 +9899,18 @@
+@@ -9879,7 +10074,7 @@
  }
  @end
  
@@ -291,6 +294,9 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
      if (!device) return nil;
      return (NMV2DeviceState *)objc_getAssociatedObject(device, &kNMV2DeviceStateKey);
  }
+@@ -9899,13 +10094,13 @@
+ #define NM_V2_XR10_EVENT(...) ((void)0)
+ #endif
  
 -static inline NmV2Device *nm_v2_dev_ptr(id device, NMV2BackendBox *box) {
 +static inline NmV2Device *nm_v2_dev_ptr(__unsafe_unretained id device, __unsafe_unretained NMV2BackendBox *box) {
@@ -304,7 +310,7 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
      return (st && st->_devInfo.chip_id) ? st->_devInfo.chip_id : NM_ADRENO740_CHIP_ID;
  }
  
-@@ -14219,27 +14414,42 @@
+@@ -14492,27 +14687,42 @@
      NmV2Device *dev = nm_v2_dev_ptr(_device, _backendBox);
      uint32_t hostDestroyStatus = NM_V2_DESTROY_FREED;
      if (_smallSlab) {
@@ -365,7 +371,7 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
      } else if (_noCopyRoot) {
          // nm03 P0-2: Shared 16 KiB-aligned noCopy host import root. Always destroy our view token
          // first (waiting if GPU-dirty/in-flight), then decrement root refcount (freeing kernel BO
-@@ -18030,12 +18240,12 @@
+@@ -18409,12 +18619,12 @@
                                                               size_t allocBytes, BOOL zeroInit) {
      return nm_v2_alloc_pooled_staging_bo_state(nm_v2_state(device), initBytes, byteLen, allocBytes, zeroInit);
  }
@@ -380,7 +386,7 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
      if (!buf) return 0ULL;
      if (buf->_heap && buf->_heap->_res.token_id != 0ULL) return buf->_heap->_res.token_id;
      if (buf->_iosurfaceRoot && buf->_iosurfaceRoot->_res.token_id != 0ULL) return buf->_iosurfaceRoot->_res.token_id;
-@@ -18059,7 +18269,7 @@
+@@ -18438,7 +18648,7 @@
      return NO;
  }
  
@@ -389,7 +395,7 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
      NMV2Texture *cur = tex;
      for (uint32_t depth = 0; cur && depth < 16u; ++depth) {
          if (cur->_parentBuffer) return nm_v2_buffer_root_token(cur->_parentBuffer);
-@@ -18087,7 +18297,7 @@
+@@ -18466,7 +18676,7 @@
  
  // Collects `[buf->_res.token_id, childViewToks...]` for provably disjoint `_smallSlab` buffer
  // slices (never nested inside `NMV2_LOCK(cb)`). Returns 0 to fall back to full root-BO aliasing.
@@ -398,7 +404,7 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
      if (!buf || !buf->_smallSlab || buf->_heap || buf->_iosurface ||
          buf->_physRange.byteExtent != 0ULL || buf->_res.token_id == 0ULL) {
          return 0u;
-@@ -18293,8 +18503,8 @@
+@@ -18672,8 +18882,8 @@
  // D2-P0.2 / #354 #1: Metal allows 4B/8B-aligned constant buffer offsets (e.g. QuartzCore/AppKit
  // sub-allocated uniform rings), while Adreno 740 bindless UBO descriptors require 16B alignment.
  // When `(va & 15) != 0` and the buffer is CPU-mapped, stage into a 16B-aligned CB data arena slice!
@@ -409,7 +415,7 @@ Upstream-Ref: UniXNU/NativeMetal@db624fa171b0a414a6fd400b20a479749941d123
                                              uint64_t offset,
                                              uint64_t sz,
                                              uint32_t *outSlotDwords,
-@@ -38872,20 +39082,43 @@
+@@ -39326,20 +39536,43 @@
      // nm03 P0-3: Sub-allocate owned small buffers (<= 64 KiB) from 256 KiB slabs (256B aligned)
      // to eliminate BO_ALLOC kernel churn, 16 KiB page bloat, and IOConnectMapMemory64 explosion.
      if ((uint64_t)length <= kNMV2SmallBufMaxAllocBytes) {

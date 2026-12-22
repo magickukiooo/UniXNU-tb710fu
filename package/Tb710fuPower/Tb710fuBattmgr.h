@@ -24,10 +24,12 @@
  *    here BATT_CHG_CTRL_LIM(10) and BATT_CHG_CTRL_LIM_MAX(11) sit where sheng had thermal level and its max, so
  *    temperature is 12, not 13, and charge counter is 14, not 15. Reading sheng's numbers on this board would
  *    report the charger's current limit as battery temperature.
- *  - The board-level ids (0x8a/0x8b, 0xa6/0xa7, 0xa5, 0x18, 0x2a, 0x33, 0x03, 0x07) are the OPPO/ColorOS
- *    "FAC" property family this vendor image ships (FAC_POWER_SUPPLY_PROP_* strings). They are read only when
- *    they answer; the snapshot falls back to BATT_CAPACITY when a gauge is not there, so a board without the
- *    second cell does not get a wrong percentage.
+ *  - TB710FU 470 qti_battery_charger.ko, SHA256
+ *    58bd0673d6f341967eeff74a66416be27f48c8018562de25a64ead85e41b956a:
+ *    factory_property_id ends at 0x32. 0x18 denotes FG_1_CYCLE_COUNT and
+ *    0x2a WLS_TX_CHARGE_STATE. Neither the old cross-device IDs nor the
+ *    associated GET opcode are established for this firmware. Keep the
+ *    previous diagnostic bit positions reserved without issuing those reads.
  */
 #ifndef TB710FU_BATTMGR_H
 #define TB710FU_BATTMGR_H
@@ -44,11 +46,10 @@ extern "C" {
 #define TB710FU_BATTMGR_OP_BATTERY_GET 0x30u
 #define TB710FU_BATTMGR_OP_USB_GET 0x32u
 #define TB710FU_BATTMGR_OP_USB_SET 0x33u
-#define TB710FU_BATTMGR_OP_BOARD_GET 0x50u
 #define TB710FU_BATTMGR_REQUEST_BYTES 24u
 #define TB710FU_BATTMGR_ENABLE_BYTES 28u
 
-/* The fields one refresh reads, in order (at most 32: valid has a bit per field). */
+/* Field positions in native_battery_raw[7]. Reserved slots have opcode zero. */
 enum {
     BmStatus, BmPresent, BmCapacity, BmVoltage, BmCurrent, BmTemperature, BmCharge, BmUsbOnline, BmUsbType, BmUsbVoltage,
     BmUsbCurrent, BmTimeToEmpty, BmTimeToFull, BmGauge1Remaining, BmGauge1Full, BmGauge2Remaining, BmGauge2Full, BmFull,
@@ -73,8 +74,7 @@ typedef struct {
 } Tb710fuBattmgr;
 
 /* What a power source shows. Temperatures are hundredths of a degree Celsius, as the firmware reports them. The
- * charge comes from the board's fuel gauges (remaining over full, both summed) when they all answer, else from
- * BATT_CAPACITY; the board reports discharge positive, the power source charge positive. */
+ * charge comes from BATT_CAPACITY. Firmware reports discharge positive, macOS charge positive. */
 typedef struct {
     int present, external, charging, fully_charged, critical;
     int percent;                  /* 0..100 */
@@ -85,7 +85,8 @@ typedef struct {
     int raw_mah, full_mah, design_mah, cycles;
     int time_to_empty_min, time_to_full_min;  /* -1 unknown */
     int adapter_type;             /* POWER_SUPPLY_USB_TYPE, 0 unknown */
-    int adapter_mv, adapter_ma, adapter_watts;
+    int adapter_mv, adapter_ma;
+    int battery_power_valid, usb_power_valid; /* fresh operands for each measurement */
     int usb_limit_ua, usb_max_ua, source_watts, pd_verified, input_suspended; /* -1 unavailable */
     int ctrl_limit_ua;            /* BATT_CHG_CTRL_LIM, the charger's charge current limit, 0 unknown */
 } Tb710fuBatterySnapshot;

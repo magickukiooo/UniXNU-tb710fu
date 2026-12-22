@@ -196,11 +196,18 @@ kernel_args = [
 # hash mismatch and WindowServer SIGBUS whenever a sibling 4 KiB page faults later.
 # With sRGB product gamut + IOMFBCompressionSupport=0, WindowServer already presents 8-bit BGRA.
 
+[adt.chosen.bytes]
+# Valid empty v2 SCfg header (same 24-byte record as tools/adt_desktop_identity.py).
+# Prevents libMobileGestalt sysconfig.c from falling back to a 5-second synchronous
+# AppleDiagnosticDataAccessReadOnly IOService wait on every AppKit app/extension launch.
+syscfg-v2-data = "676643531800000018000000000002000000000000000000"
+
 [adt.product.string]
 # Override inherited Mac17,11 PROLED XDR gamut (Rec2020 / P3A) so WindowServer does not select
 # 64-bit wide-gamut '&w4a' framebuffers rejected by the 8-bit GOP scanout path.
 artwork-display-gamut = "sRGB"
 ideal-screen-colorspace = "sRGB"
+product-soc-name = "Qualcomm Snapdragon 8 Gen 3"
 
 [adt.product.u32]
 # TB710FU panel has no MacBook Pro camera notch; clear inherited Mac17,11 cutout flag.

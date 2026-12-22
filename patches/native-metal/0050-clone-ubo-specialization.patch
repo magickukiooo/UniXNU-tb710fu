@@ -1,0 +1,23 @@
+Subject: [TB710FU] Preserve UBO specialization metadata in compiled function clones
+
+Origin-Commit: c4bb57a82a189a8e62a91c567f3d92f90302bf1c (field definitions)
+Upstream-Ref: UniXNU/NativeMetal@24d15979cf470f90b312c2c5db42f41a80638e0b
+
+The compiled clone backs the library specialization cache. Copy the
+fixed-size arrays in full, just like the neighboring integer-division
+metadata. A clone for recompilation still gets fresh compiler results.
+Covered by test_library_specialized_function_cache.
+
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -22432,6 +22432,10 @@ static NMV2Function *nm_v2_clone_compiled_function(NMV2Function *src) {
+     fn->_idivUboCount = src->_idivUboCount;
+     memcpy(fn->_idivUboSlots, src->_idivUboSlots, sizeof(fn->_idivUboSlots));
+     memcpy(fn->_idivUboOffsets, src->_idivUboOffsets, sizeof(fn->_idivUboOffsets));
++    fn->_uboSpecCount = src->_uboSpecCount;
++    memcpy(fn->_uboSpecSlots, src->_uboSpecSlots, sizeof(fn->_uboSpecSlots));
++    memcpy(fn->_uboSpecOffsets, src->_uboSpecOffsets, sizeof(fn->_uboSpecOffsets));
++    memcpy(fn->_uboSpecValues, src->_uboSpecValues, sizeof(fn->_uboSpecValues));
+ #if NM_V2_HAS_AIR_COMPILER
+     if (src->_hasAirCompiled) {
+         fn->_airCompiled = src->_airCompiled;

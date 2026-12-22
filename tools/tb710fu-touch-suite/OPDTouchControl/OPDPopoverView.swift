@@ -10,6 +10,32 @@ import SwiftUI
 let kOPDSmmuCbs: [Int] = [0, 3, 7, 8, 9, 78, 79]
 let kOPDSmmuLabels: [String] = ["CB0", "CB3", "CB7", "CB8", "CB9", "CB78", "CB79"]
 
+extension OPDCoreTelemetrySample {
+    var batteryNetText: String {
+        guard batteryPowerValid else { return "—" }
+        return String(format: powerMw > 0 ? "+%.2f W" : "%.2f W", Double(powerMw) / 1000)
+    }
+
+    var batteryStateText: String {
+        guard batteryPowerValid else { return "读数未知" }
+        if batteryCharging { return "充电中" }
+        if usbOnline { return "未充电" }
+        return dischg ? "放电中" : "未充电"
+    }
+
+    var usbInputText: String {
+        guard usbInputPowerValid else { return "USB 输入 —" }
+        return String(format: "USB 输入 %.2f W", Double(vbusMv) * Double(ibusMa) / 1_000_000)
+    }
+
+    var batteryDetailText: String {
+        let level = batValid ? "\(socPct)%" : "—"
+        if usbOnline { return "\(level) · \(usbInputText)" }
+        guard batteryPowerValid else { return level }
+        return "\(level) · \(ibatMa) mA · \(String(format: "%.2fV", Double(vbatMv) / 1000))"
+    }
+}
+
 enum OPDHistoryWindow: Int, CaseIterable, Identifiable {
     case oneMin = 60
     case fiveMin = 300
@@ -250,6 +276,10 @@ final class OPDTelemetryStore: ObservableObject {
         guard showMenuBarMetrics, sample.kernelAvailable else { return "" }
         let w = abs(Double(sample.powerMw)) / 1000.0
         let t = sample.tsensMaxC
+        if sample.tbPower {
+            let watts = sample.batteryPowerValid ? String(format: "%.1fW", Double(sample.powerMw) / 1000) : "—"
+            return t > -50 ? "电池 \(watts) · \(String(format: "%.0f°C", t))" : "电池 \(watts)"
+        }
         if t > -50 {
             return String(format: "%.1fW · %.0f°C", w, t)
         }
@@ -385,7 +415,9 @@ struct OPDPopoverView: View {
 
     private var powerCard: some View {
         let powerW = abs(Double(s.powerMw)) / 1000.0
-        let charging = s.usbOnline && !s.dischg && !s.chgLimitPaused
+        let charging = s.tbPower ? s.batteryCharging : (s.usbOnline && !s.dischg && !s.chgLimitPaused)
+        let watts = recent40.map(\.powerW).filter(\.isFinite)
+        let peak = max(watts.map { abs($0) }.max() ?? 4.0, 4.0)
         return VStack(spacing: 5) {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -393,22 +425,29 @@ struct OPDPopoverView: View {
                         Image(systemName: charging ? "bolt.batteryblock.fill" : "battery.75percent")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(charging ? .green : .white.opacity(0.85))
-                        Text(String(format: "%.2f W", powerW))
+                        Text(s.tbPower ? "电池 \(s.batteryNetText)" : String(format: "%.2f W", powerW))
                             .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(.white)
                             .shadow(color: .black.opacity(0.28), radius: 2, y: 0.5)
+                        if s.tbPower {
+                            Text(s.batteryStateText)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.85))
+                        }
                     }
-                    Text("\(s.socPct)% · \(s.ibatMa) mA · \(String(format: "%.2fV", Double(s.vbatMv) / 1000.0))")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                    Text(s.tbPower ? s.batteryDetailText : "\(s.socPct)% · \(s.ibatMa) mA · \(String(format: "%.2fV", Double(s.vbatMv) / 1000.0))")
                         .font(.system(size: 10, weight: .medium).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.78))
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
                 OPDSparklineView(
-                    values: recent40.map(\.powerW),
+                    values: watts,
                     color: charging ? .green : (powerW > 5.0 ? .orange : .mint),
-                    minVal: 0,
-                    maxVal: max((recent40.map(\.powerW).max() ?? 4.0), 4.0)
+                    minVal: s.tbPower ? -peak : 0,
+                    maxVal: peak
                 )
                 .frame(width: 112, height: 26)
             }

@@ -1,0 +1,66 @@
+Subject: [TB710FU] Respect GPU read-only imports during unaligned uploads
+
+Origin-Commit: ade6b0b5820aabe697ad81b0746578d591b462ae (linear blit path)
+Upstream-Ref: UniXNU/NativeMetal@24d15979cf470f90b312c2c5db42f41a80638e0b
+
+Use the same access check as the aligned upload path. Never issue
+a staging write to a GPU read-only resource. Immutable imports are
+still rejected before any fallback. Exercise a direct IOSurface import.
+
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -31716,7 +31716,7 @@
+ 
+     // v229: Pure GPU copyFromBuffer:toTexture: for unaligned linear textures (when !d->_iosurfaceShadowRoot)
+     // using 1-byte GPU A2D nm_v2_batch_blit_copy_buffer per row — zero batch split or CPU drain!
+-    if (d->_layout == NM_LAYOUT_LINEAR && !d->_iosurfaceShadowRoot &&
++    if (!d->_gpuReadOnly && d->_layout == NM_LAYOUT_LINEAR && !d->_iosurfaceShadowRoot &&
+         (copyBy * (uint64_t)sourceSize.depth <= 512ULL || (effBpr == (uint64_t)texPitch && rowBytes == (uint64_t)texPitch))) {
+         const uint64_t lastDstOff =
+             mipOff +
+@@ -31906,6 +31906,15 @@
+             [st _endDirectCpuCacheScope:cpuScope writeRanges:dstRanges writeExtraTokens:dstTokens];
+             return YES;
+         }];
++        return;
++    }
++
++    // A GPU read-only import can only be updated by the CPU path above.
++    if (d->_gpuReadOnly) {
++        NMV2_LOCK(_cmdBuf) {
++            _cmdBuf->_error = nm_make_error(NM_V2_ERR_UNSUPPORTED,
++                                            @"copyFromBuffer:toTexture: GPU read-only destination lacks CPU mapping");
++        }
+         return;
+     }
+ 
+--- a/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
++++ b/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
+@@ -5218,6 +5218,27 @@
+         assert(nm_v2_host_test_texture_backing_info(roTex, &isShadow, &isRo, &roTok));
+         assert(!isShadow && isRo && roTok != 0);
+ 
++        // The import is GPU read-only but CPU-mapped. An unaligned upload
++        // must reach the surface through the ordered CPU blit.
++        @autoreleasepool {
++            const uint8_t pixel[] = {0, 17, 34, 51, 255};
++            id<MTLBuffer> src = [dev newBufferWithBytes:pixel length:sizeof(pixel)
++                                               options:MTLResourceStorageModeShared];
++            assert(src != nil);
++            id<MTLCommandBuffer> cb = [q commandBuffer];
++            id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
++            [bl copyFromBuffer:src sourceOffset:1 sourceBytesPerRow:4 sourceBytesPerImage:4
++                    sourceSize:MTLSizeMake(1, 1, 1) toTexture:roTex destinationSlice:0 destinationLevel:0
++             destinationOrigin:MTLOriginMake(0, 0, 0)];
++            [bl endEncoding];
++            [cb commit];
++            [cb waitUntilCompleted];
++            assert(cb.status == MTLCommandBufferStatusCompleted && cb.error == nil);
++            uint8_t result[4] = {};
++            [roTex getBytes:result bytesPerRow:4 fromRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0];
++            assert(memcmp(result, pixel + 1, sizeof(result)) == 0);
++        }
++
+         // 2. Concurrent RW import on the exact same IOSurface while roTex is still live!
+         //    Must succeed via owned RW shadow fallback instead of returning nil (WindowServer SIGABRT).
+         id<MTLTexture> rwTex = [dev newTextureWithDescriptor:rwDesc iosurface:surf plane:0];

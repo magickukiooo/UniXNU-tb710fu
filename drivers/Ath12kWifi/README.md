@@ -24,12 +24,23 @@ radio commands to upstream interfaces. Owner IDs and connection generations
 identify active requests. Radio off closes the interface; power-on waits
 for a network selection from wifid. Owner teardown releases its interface.
 
+The desktop station scans the 2.4 and 5 GHz channels that the current wiphy
+permits for 20 MHz operation. Directed scans of passive-only channels listen
+for beacons. Firmware frequency limits, per-channel flags and 11d remain
+under ath12k control. The UI uses the worker's frequency snapshot and reports
+an unknown country when the wiphy has no applied two-letter country code.
+The first scan after opening the interface submits each radio's native channel
+list. A failed submission returns an error to the caller. The next scan retries
+the failed radio, and closing the interface clears all submission state.
+
 `userspace/driver_sheng.c` connects the original supplicant SME/WPA state
 machine to this endpoint. Settings supplies profiles through ADD/SET/
 SELECT_NETWORK. The active profile lives in RAM; saved credentials come
-from the OS. Supported profiles are open and WPA2-PSK with optional PMF.
-On mixed WPA/WPA2 access points, the station selects RSN with CCMP
-unicast. TKIP is accepted only for group keys when advertised by the radio.
+from the OS. The native build includes SAE, OWE and 802.11r. Passwordless
+profiles offer open and OWE, passphrases allow PSK and SAE including FT,
+and raw PSKs omit SAE. The SME selects a suite from the AP advertisement.
+Host tests cover the profile and control mappings. Confirm negotiation and
+FT transitions on compatible APs with the matching daemon and kernel.
 
 Each accepted join has a 30-second deadline. Cancellation completes a
 pending request once; success follows port authorization. Association RSSI
@@ -101,7 +112,8 @@ and packages it. The consuming kernel build compiles the production manifest.
 | --- | --- |
 | Core lifecycle, radio transitions, join deadlines, RSSI and packet ownership | `python3 tools/test-mainline-runtime.py` |
 | Original SME/WPA handshake and rekey | `python3 tools/test-supplicant.py` |
-| Native cfg80211 command mapping | `python3 tools/test-cfg80211-control.py` |
+| Native cfg80211 mapping, simulated 5785 MHz and full scans, retry and power cycles | `python3 tools/test-cfg80211-control.py` |
+| Host-only channel policy and multi-radio retries | `clang -std=c11 -Wall -Wextra -Werror tests/scan_policy_test.c -o out/scan-policy && out/scan-policy` |
 | Buffers, scheduling and locks | `python3 tools/test-buffers.py`, `python3 tools/test-runtime.py`, `python3 tools/test-locks.py` |
 | Crypto and notification encoding | `python3 tools/test-crypto.py --kernel`, `python3 tools/test-wireless-events.py` |
 | Exact production objects and XNU imports | `python3 tools/check-mainline-link.py --build-report FILE --kernel FILE` |

@@ -1,0 +1,56 @@
+Subject: [TB710FU] Use deferred linear copies for mapped host-mock resources
+
+Origin-Commit: ade6b0b5820aabe697ad81b0746578d591b462ae (linear blit path)
+Upstream-Ref: UniXNU/NativeMetal@24d15979cf470f90b312c2c5db42f41a80638e0b
+
+MockXnuTransport does not execute the GPU commands. Use the existing
+ordered CPU fallback for the newly accelerated copies on the host mock.
+Aligned transfer encoding and the on-device fast paths are unchanged.
+Keep all BC byte comparisons in the upstream test.
+
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -29999,6 +29999,19 @@
+     return out;
+ }
+ 
++// Host MockXnuTransport submits NOPs. When a linear copy has a CPU
++// implementation and both ends are mapped, use the ordered CPU path
++// there so subsequent reads observe the copy. Keep aligned PM4 submits.
++static inline bool nm_v2_use_gpu_linear_blit(const NmV2ResourceInfo &src, const NmV2ResourceInfo &dst) {
++#ifdef NM_V2_HOST_TEST
++    return !src.cpu_ptr || !dst.cpu_ptr;
++#else
++    (void)src;
++    (void)dst;
++    return true;
++#endif
++}
++
+ @implementation NMV2BlitCommandEncoder
+ + (const char *)nmV2ReferenceIOGPUClassName { return "IOGPUMetalBlitCommandEncoder"; }
+ - (id<MTLDevice>)device { return _cmdBuf ? _cmdBuf->_device : nil; }
+@@ -31088,6 +31101,7 @@
+     // Routes through hardware A2D (64B-aligned) or CP_MEMCPY/CP_MEM_TO_MEM (4B-aligned)
+     // instead of splitting the command buffer and draining the GPU to idle for a CPU memmove.
+     if (!d->_gpuReadOnly && !s->_iosurfaceShadowRoot && !d->_iosurfaceShadowRoot &&
++        nm_v2_use_gpu_linear_blit(s->_res, d->_res) &&
+         s->_res.token_id != 0 && d->_res.token_id != 0 &&
+         s->_res.gpu_va != 0ULL && d->_res.gpu_va != 0ULL &&
+         dFmt != NM_FMT_NONE && dFmt != NM_FMT_DEPTH32_FLOAT_STENCIL8 &&
+@@ -31717,6 +31731,7 @@
+     // v229: Pure GPU copyFromBuffer:toTexture: for unaligned linear textures (when !d->_iosurfaceShadowRoot)
+     // using 1-byte GPU A2D nm_v2_batch_blit_copy_buffer per row — zero batch split or CPU drain!
+     if (!d->_gpuReadOnly && d->_layout == NM_LAYOUT_LINEAR && !d->_iosurfaceShadowRoot &&
++        nm_v2_use_gpu_linear_blit(s->_res, d->_res) &&
+         (copyBy * (uint64_t)sourceSize.depth <= 512ULL || (effBpr == (uint64_t)texPitch && rowBytes == (uint64_t)texPitch))) {
+         const uint64_t lastDstOff =
+             mipOff +
+@@ -32503,6 +32518,7 @@
+     // Eliminates per-frame kNMV2SegCpuBlit synchronous GPU drains on the serial submit thread
+     // (e.g., Cyberpunk 2077's ping-pong luminance/exposure texture readbacks!).
+     if (s->_layout == NM_LAYOUT_LINEAR && !s->_iosurfaceShadowRoot &&
++        nm_v2_use_gpu_linear_blit(s->_res, d->_res) &&
+         (copyBy * (uint64_t)sourceSize.depth <= 512ULL || (effBpr == (uint64_t)texPitch && rowBytes == (uint64_t)texPitch))) {
+         const uint64_t lastSrcOff =
+             mipOff +

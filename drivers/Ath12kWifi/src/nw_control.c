@@ -6,9 +6,9 @@ enum item_kind { ITEM_OPEN, ITEM_CLOSE, ITEM_REQUEST, ITEM_SEND };
 struct control_client;
 struct control_item {
   struct control_item *next; struct control_client *owner;
-  uint64_t session; size_t length, capacity; enum item_kind kind;
+  uint64_t session; size_t length, capacity; enum item_kind kind; bool info_reply;
 };
-struct control_client { uint64_t session; bool activated; struct control_item open, close; };
+struct control_client { uint64_t session; bool activated, scanner, info_sent; struct control_item open, close; };
 static spinlock_t control_lock;
 static struct control_item *rx_head, *rx_tail, *tx_head, *tx_tail;
 static struct control_client *client;
@@ -77,6 +77,8 @@ static void flush_send(void) {
     }
     BUG_ON(pop(&tx_head, &tx_tail) != item); stats.tx_items--; stats.tx_bytes -= item->capacity;
     if (send && result != NW_CONTROL_SEND_OK) detach_locked(item->session);
+    if (send && result == NW_CONTROL_SEND_OK && item->info_reply &&
+        client && client->session == item->session) client->info_sent = true;
     lx_shared_spin_unlock(&control_lock); release_message(item);
   }
 }
@@ -102,6 +104,7 @@ static void run_request(struct control_item *item) {
                             view.header.sequence, item->session, output.header.generation, status));
   }
   reply->length = builder.length;
+  reply->info_reply = view.header.operation == NW_CONTROL_INFO && status == NW_CONTROL_OK;
   lx_shared_spin_lock(&control_lock); stats.dispatched++; stats.replies++; lx_shared_spin_unlock(&control_lock);
   enqueue_send(reply);
 }
@@ -135,7 +138,7 @@ int nw_wifi_control_bind(const struct nw_control_dispatch *ops) {
   BUG_ON(rx_head || tx_head); dispatch = *ops; tx_ready = true; INIT_WORK(&control_work, control_run); bound = true;
   lx_shared_spin_unlock(&control_lock); return NW_CONTROL_OK;
 }
-int nw_wifi_control_attach(uint64_t *session) {
+static int attach_client(uint64_t *session, bool scanner) {
   if (!session) return NW_CONTROL_INVALID;
   lx_shared_spin_lock(&control_lock); bool ready = bound; lx_shared_spin_unlock(&control_lock);
   if (!ready) return NW_CONTROL_NOT_READY;
@@ -146,9 +149,18 @@ int nw_wifi_control_attach(uint64_t *session) {
   }
   if (!++next_session) next_session++;
   created->session = next_session;
+  created->scanner = scanner;
   created->open = (struct control_item){ .kind = ITEM_OPEN, .session = next_session, .owner = created };
   created->close = (struct control_item){ .kind = ITEM_CLOSE, .session = next_session, .owner = created };
   client = created; stats.connections++; tx_ready = true; *session = next_session; lx_shared_spin_unlock(&control_lock); return NW_CONTROL_OK;
+}
+int nw_wifi_control_attach(uint64_t *session) { return attach_client(session, false); }
+int nw_wifi_control_attach_scanner(uint64_t *session) { return attach_client(session, true); }
+int nw_wifi_control_join_ready(uint64_t session) {
+  lx_shared_spin_lock(&control_lock);
+  bool ready = bound && client && client->session == session && !client->scanner && client->info_sent;
+  lx_shared_spin_unlock(&control_lock);
+  return ready;
 }
 int nw_wifi_control_receive(uint64_t session, size_t length, int (*reader)(void *, void *, size_t), void *context) {
   if (!reader || length < NW_CONTROL_HEADER_SIZE || length > NW_CONTROL_MAX_MESSAGE) return NW_CONTROL_INVALID;

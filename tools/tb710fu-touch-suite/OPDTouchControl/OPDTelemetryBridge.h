@@ -86,6 +86,11 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) double batTempC;
 @property (nonatomic, assign) int32_t vbusMv;
 @property (nonatomic, assign) int32_t ibusMa;
+// TB710FU uses signed battery power (positive into the battery) and separate USB input.
+@property (nonatomic, assign) BOOL tbPower;
+@property (nonatomic, assign) BOOL batteryPowerValid;
+@property (nonatomic, assign) BOOL usbInputPowerValid;
+@property (nonatomic, assign) BOOL batteryCharging;
 
 @property (nonatomic, assign) int32_t accelX;
 @property (nonatomic, assign) int32_t accelY;
