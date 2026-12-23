@@ -1,0 +1,71 @@
+Subject: [PATCH] tb710fu: allow macOS cold-segment fallback swap under CONFIG_JETSAM
+
+On TB710FU macOS 27.3 (XNU_TARGET_OS_OSX + CONFIG_JETSAM), vm.compressor.mode
+is 4 (VM_PAGER_COMPRESSOR_WITH_SWAP) and /System/Volumes/VM is writable on
+disk2s1, yet:
+1. compressor_needs_to_swap() unconditionally hit the iOS-only CONFIG_JETSAM
+   block that forces should_swap = false whenever vm_compressor_low_on_space()
+   trips, routing pressure straight to jetsam instead of swapping cold aging
+   compressed segments to disk as a fallback.
+2. On 8 GiB with 4 KiB pages (~2 GiB wired), the stock >3 GiB macOS divisor
+   (majorcompact = 25 -> 40% non-compressed, requiring ~3.6 GiB compressed)
+   let active working sets exhaust free pages before COMPRESSOR_NEEDS_TO_SWAP()
+   ever tripped.
+
+Gate the CONFIG_JETSAM override with !XNU_TARGET_OS_OSX, tune the <=8 GiB macOS
+divisors slightly earlier (16/20/28/40) so light/normal usage still stays 100%
+in RAM with zero swap I/O, and allow fallback swapout when free pages dip
+below vm_page_free_min while the compressor already holds >1/3 of available
+memory.
+diff --git a/osfmk/vm/vm_compressor.c b/osfmk/vm/vm_compressor.c
+--- a/osfmk/vm/vm_compressor.c
++++ b/osfmk/vm/vm_compressor.c
+@@ -1110,6 +1110,11 @@ vm_compressor_init(void)
+ 		vm_compressor_majorcompact_threshold_divisor = 13;
+ 		vm_compressor_unthrottle_threshold_divisor = 20;
+ 		vm_compressor_catchup_threshold_divisor = 35;
++	} else if (max_mem <= (8ULL * 1024ULL * 1024ULL * 1024ULL)) {
++		vm_compressor_minorcompact_threshold_divisor = 16;
++		vm_compressor_majorcompact_threshold_divisor = 20;
++		vm_compressor_unthrottle_threshold_divisor = 28;
++		vm_compressor_catchup_threshold_divisor = 40;
+ 	} else {
+ 		vm_compressor_minorcompact_threshold_divisor = 20;
+ 		vm_compressor_majorcompact_threshold_divisor = 25;
+@@ -2847,6 +2852,13 @@ vm_compressor_swapout_conditions_met(void)
+ 		should_swap = true;
+ 		vmcs_stats.free_count_below_reserve++;
+ 	}
++#if XNU_TARGET_OS_OSX
++	if (vm_page_free_count < vm_page_free_min &&
++	    VM_PAGE_COMPRESSOR_COUNT > (AVAILABLE_MEMORY / 3)) {
++		should_swap = true;
++		vmcs_stats.free_count_below_reserve++;
++	}
++#endif /* XNU_TARGET_OS_OSX */
+ 	return should_swap;
+ }
+ 
+@@ -2881,7 +2893,7 @@ compressor_needs_to_swap()
+ 
+ check_if_low_space:
+ 
+-#if CONFIG_JETSAM
++#if CONFIG_JETSAM && !XNU_TARGET_OS_OSX
+ 	if (compressor_is_thrashing || vm_compressor_low_on_space()) {
+ 		if (vm_compressor_thrashing_detected == FALSE) {
+ 			vm_compressor_thrashing_detected = TRUE;
+@@ -2912,11 +2924,11 @@ check_if_low_space:
+ 			memorystatus_respond_to_swap_exhaustion();
+ 		}
+ 	}
+-#else /* CONFIG_JETSAM */
++#else /* CONFIG_JETSAM && !XNU_TARGET_OS_OSX */
+ 	if (should_swap && vm_swap_low_on_space()) {
+ 		memorystatus_respond_to_swap_exhaustion();
+ 	}
+-#endif /* CONFIG_JETSAM */
++#endif /* CONFIG_JETSAM && !XNU_TARGET_OS_OSX */
+ 
+ 	if (should_swap == false) {
+ 		/*

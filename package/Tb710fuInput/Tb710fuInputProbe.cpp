@@ -335,7 +335,7 @@ volatile uint32_t gCoverCloses = 0u;
 volatile uint32_t gCoverOpens = 0u;
 volatile int32_t  gTorchMa = 0;
 volatile uint64_t gTorchDeadlineNs = 0u;
-volatile int32_t  gDtwEnabled = 1;
+volatile int32_t  gDtwEnabled = 0;
 volatile int32_t  gNoSleepEnabled = 0;
 volatile uint32_t gDtwWakes = 0u;
 volatile uint32_t gTouchReady = 0u;
@@ -1863,7 +1863,7 @@ void touch_loop(void)
                 dtwDown = false;
                 dtwHaveFirst = false;
                 waitForLift = false;
-                IOSleep(250);
+                IOSleep(500);
                 continue;
             }
             struct tb710fu_nvt_point dtwPts[TB710FU_NVT_MAX_CONTACTS];

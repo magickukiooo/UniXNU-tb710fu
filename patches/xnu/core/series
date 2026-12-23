@@ -24,3 +24,6 @@
 0024-tb710fu-root-data-space.patch
 0025-tb710fu-platform-sleep.patch
 0026-tb710fu-necp-allow-local-network.patch
+0027-tb710fu-macos-compressor-swap.patch
+0028-tb710fu-psci-idle-hooks.patch
+0029-tb710fu-native-rodata-segment.patch

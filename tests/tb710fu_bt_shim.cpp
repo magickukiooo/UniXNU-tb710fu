@@ -61,65 +61,85 @@ int main() {
         }
     }
 
-    // LE 2M PHY masking (default) vs opt-out (allowLe2mPhy = true).
+    // LE 2M PHY recognition & compatibility (no global masking).
     shim.reset();
-    shim.allowLe2mPhy = false;
+    shim.curTimeNs = 1000000000ull;
     {
-        const uint8_t featEv[] = {
-            0x04, 0x0e, 0x0c, 0x01, 0x03, 0x20, 0x00,
-            0xff, 0xdf, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
-        };
-        uint8_t got[sizeof(featEv)] = {};
-        for (size_t i = 0; i < sizeof(featEv); ++i)
-            got[i] = shim.filterRxByte(shim.rxFramer, featEv[i], true);
-        assert(got[7] == 0xff);
-        assert(got[8] == 0xde);
-        assert(got[9] == 0x01);
-        assert(shim.leFeatPatched);
-    }
-    {
-        // Failed LE_Read_Local_Supported_Features must not be altered.
-        const uint8_t errEv[] = {
-            0x04, 0x0e, 0x0c, 0x01, 0x03, 0x20, 0x0c,
-            0xff, 0xdf, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
-        };
-        for (size_t i = 0; i < sizeof(errEv); ++i)
-            assert(shim.filterRxByte(shim.rxFramer, errEv[i], true) == errEv[i]);
-    }
-    {
-        uint8_t defPhy[3] = {0x00, 0x03, 0x02};
-        shim.sanitizeStandardCmd(0x2031, defPhy, sizeof(defPhy));
-        assert(defPhy[1] == 0x01 && defPhy[2] == 0x01);
-
-        uint8_t setPhy[7] = {0x02, 0x00, 0x00, 0x02, 0x03, 0x00, 0x00};
-        shim.sanitizeStandardCmd(0x2032, setPhy, sizeof(setPhy));
-        assert(setPhy[3] == 0x01 && setPhy[4] == 0x01);
-    }
-    {
-        // Remote Features Complete (0x3e/0x04) and PHY Update Complete (0x3e/0x0c) pass through intact.
-        const uint8_t remFeat[] = {
-            0x04, 0x3e, 0x0c, 0x04, 0x00, 0x02, 0x00,
-            0xeb, 0xd1, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
-        };
-        for (auto b : remFeat) assert(shim.filterRxByte(shim.rxFramer, b, true) == b);
-
-        const uint8_t phyUpd[] = {0x04, 0x3e, 0x06, 0x0c, 0x00, 0x02, 0x00, 0x01, 0x01};
-        for (auto b : phyUpd) assert(shim.filterRxByte(shim.rxFramer, b, true) == b);
-    }
-    shim.reset();
-    shim.allowLe2mPhy = true;
-    {
+        // 1. Local Supported Features (0x2003) must pass through intact (LE 2M PHY NOT masked).
         const uint8_t featEv[] = {
             0x04, 0x0e, 0x0c, 0x01, 0x03, 0x20, 0x00,
             0xff, 0xdf, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
         };
         for (size_t i = 0; i < sizeof(featEv); ++i)
             assert(shim.filterRxByte(shim.rxFramer, featEv[i], true) == featEv[i]);
-        assert(!shim.leFeatPatched);
+    }
+    {
+        // 2. LE_Set_Event_Mask (0x2001) ensures bit 11 (LE PHY Update Complete) is enabled.
+        uint8_t evMask[8] = {0xff, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+        shim.sanitizeStandardCmd(0x2001, evMask, sizeof(evMask));
+        assert((evMask[1] & 0x08u) == 0x08u);
+
+        // LE_Set_Default_PHY (0x2031) passes through intact.
+        uint8_t defPhy[3] = {0x00, 0x03, 0x02};
+        shim.sanitizeStandardCmd(0x2031, defPhy, sizeof(defPhy));
+        assert(defPhy[1] == 0x03 && defPhy[2] == 0x02);
+    }
+    {
+        // 3. Peer supporting 2M PHY (handle 0x0002, f1=0xd1): 0x2032 passes 2M through intact,
+        //    and real LE_PHY_Update_Complete cancels the watchdog.
+        const uint8_t remFeat2m[] = {
+            0x04, 0x3e, 0x0c, 0x04, 0x00, 0x02, 0x00,
+            0xeb, 0xd1, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+        };
+        for (auto b : remFeat2m) assert(shim.filterRxByte(shim.rxFramer, b, true) == b);
 
         uint8_t setPhy[7] = {0x02, 0x00, 0x00, 0x02, 0x03, 0x00, 0x00};
         shim.sanitizeStandardCmd(0x2032, setPhy, sizeof(setPhy));
         assert(setPhy[3] == 0x02 && setPhy[4] == 0x03);
+
+        const uint8_t phyUpd[] = {0x04, 0x3e, 0x06, 0x0c, 0x00, 0x02, 0x00, 0x02, 0x02};
+        for (auto b : phyUpd) assert(shim.filterRxByte(shim.rxFramer, b, true) == b);
+        assert(!shim.tickPhyTimeouts(shim.curTimeNs + 5000000000ull));
+    }
+    {
+        // 4. Peer NOT supporting 2M PHY (handle 0x0003, f1=0xd0): 0x2032 strips 2M -> 1M only
+        //    for that handle; if controller never sends 0x3e/0x0c, 2s watchdog synthesizes it.
+        const uint8_t remFeat1m[] = {
+            0x04, 0x3e, 0x0c, 0x04, 0x00, 0x03, 0x00,
+            0xeb, 0xd0, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+        };
+        for (auto b : remFeat1m) assert(shim.filterRxByte(shim.rxFramer, b, true) == b);
+
+        shim.curTimeNs = 10000000000ull;
+        uint8_t setPhy[7] = {0x03, 0x00, 0x00, 0x02, 0x03, 0x00, 0x00};
+        shim.sanitizeStandardCmd(0x2032, setPhy, sizeof(setPhy));
+        assert(setPhy[3] == 0x01 && setPhy[4] == 0x01);
+
+        // Before 2s: no synthetic event.
+        assert(!shim.tickPhyTimeouts(11500000000ull));
+        // Mid-H4-frame: must wait for frame boundary.
+        shim.rxFramer.pos = 2;
+        assert(!shim.tickPhyTimeouts(12500000000ull));
+        shim.rxFramer.pos = 0;
+        // At frame boundary after 2s: synthesizes exact 9-byte LE_PHY_Update_Complete.
+        assert(shim.tickPhyTimeouts(12500000000ull));
+        assert(shim.rxLen == 9u);
+        uint8_t syn[9] = {};
+        for (size_t i = 0; i < 9u; ++i) syn[i] = shim.rxBuf[(shim.rxHead + i) % sizeof(shim.rxBuf)];
+        assert(syn[0] == 0x04 && syn[1] == 0x3e && syn[2] == 0x06 && syn[3] == 0x0c &&
+               syn[4] == 0x00 && syn[5] == 0x03 && syn[6] == 0x00 &&
+               syn[7] == 0x01 && syn[8] == 0x01);
+        // Does not fire twice.
+        assert(!shim.tickPhyTimeouts(15000000000ull));
+    }
+    {
+        // 5. Disconnection Complete (0x05) cancels pending PHY watchdog.
+        shim.curTimeNs = 20000000000ull;
+        uint8_t setPhy[7] = {0x04, 0x00, 0x00, 0x02, 0x02, 0x00, 0x00};
+        shim.sanitizeStandardCmd(0x2032, setPhy, sizeof(setPhy));
+        const uint8_t disc[] = {0x04, 0x05, 0x04, 0x00, 0x04, 0x00, 0x13};
+        for (auto b : disc) assert(shim.filterRxByte(shim.rxFramer, b, true) == b);
+        assert(!shim.tickPhyTimeouts(25000000000ull));
     }
     puts("BT shim PASS");
 }

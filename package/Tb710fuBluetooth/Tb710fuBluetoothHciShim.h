@@ -33,11 +33,24 @@ struct Tb710fuBtVscShim {
         size_t pos;
         size_t total;
         bool patchCmdMask;
-        bool patchLeFeat;
     } rxFramer;
     bool cmdMaskPatched;
-    bool leFeatPatched;
-    bool allowLe2mPhy;
+
+    static constexpr size_t kMaxLeConns = 8u;
+    static constexpr uint64_t kPhyUpdateTimeoutNs = 2000000000ull; /* 2 s */
+    struct LeConnState {
+        uint16_t handle;
+        bool inUse;
+        bool remoteFeatKnown;
+        bool remoteSupports2m;
+        uint8_t curTxPhy;
+        uint8_t curRxPhy;
+        bool phyReqPending;
+        uint64_t phyReqDeadlineNs;
+    } leConns[kMaxLeConns];
+    uint64_t curTimeNs;
+    uint16_t lastSetPhyHandle;
+    bool lastSetPhyPendingStatus;
 
     uint32_t vscCount;
     uint32_t vscUnique;
@@ -72,6 +85,41 @@ struct Tb710fuBtVscShim {
     uint8_t  evCap[64];
     uint8_t  evCapLen;
 
+    void clearLeConns() {
+        for (size_t i = 0; i < kMaxLeConns; ++i) leConns[i] = {};
+        lastSetPhyHandle = 0;
+        lastSetPhyPendingStatus = false;
+    }
+
+    LeConnState *findLeConn(uint16_t handle, bool create) {
+        for (size_t i = 0; i < kMaxLeConns; ++i) {
+            if (leConns[i].inUse && leConns[i].handle == handle) return &leConns[i];
+        }
+        if (!create) return nullptr;
+        for (size_t i = 0; i < kMaxLeConns; ++i) {
+            if (!leConns[i].inUse) {
+                leConns[i] = {};
+                leConns[i].handle = handle;
+                leConns[i].inUse = true;
+                leConns[i].curTxPhy = 1u;
+                leConns[i].curRxPhy = 1u;
+                return &leConns[i];
+            }
+        }
+        return nullptr;
+    }
+
+    void dropLeConn(uint16_t handle) {
+        for (size_t i = 0; i < kMaxLeConns; ++i) {
+            if (leConns[i].inUse && leConns[i].handle == handle) {
+                leConns[i] = {};
+            }
+        }
+        if (lastSetPhyPendingStatus && lastSetPhyHandle == handle) {
+            lastSetPhyPendingStatus = false;
+        }
+    }
+
     void reset() {
         txHave = 0;
         txNeed = 0;
@@ -81,7 +129,7 @@ struct Tb710fuBtVscShim {
         rxHead = 0;
         rxLen = 0;
         rxFramer = {};
-        leFeatPatched = false;
+        clearLeConns();
         hasRandomAddress = false;
         leSanitizedCount = 0;
         scanEnableLogs = 0;
@@ -144,6 +192,9 @@ struct Tb710fuBtVscShim {
                 ++leSanitizedCount;
             }
         } else if (opcode == 0x2001u && plen == 8u) {
+            /* Ensure LE PHY Update Complete (bit 11 = 0x0800) stays enabled so WCN7850
+             * always delivers 0x3e/0x0c events for native LE 2M PHY negotiation. */
+            params[1] = uint8_t(params[1] | 0x08u);
             if (lePhyLogs < 16u) {
                 ++lePhyLogs;
                 printf("TB710FU BT shim: 0x2001 LE_Set_Event_Mask=%02x%02x%02x%02x%02x%02x%02x%02x\n",
@@ -151,31 +202,34 @@ struct Tb710fuBtVscShim {
                        params[3], params[2], params[1], params[0]);
             }
         } else if (opcode == 0x2031u && plen == 3u) {
-            const uint8_t origAll = params[0], origTx = params[1], origRx = params[2];
-            if (!allowLe2mPhy) {
-                params[1] = uint8_t(params[1] & ~0x02u);
-                params[2] = uint8_t(params[2] & ~0x02u);
-                if (!(params[0] & 0x01u) && params[1] == 0u) params[1] = 0x01u;
-                if (!(params[0] & 0x02u) && params[2] == 0u) params[2] = 0x01u;
-            }
             if (lePhyLogs < 16u) {
                 ++lePhyLogs;
-                printf("TB710FU BT shim: 0x2031 LE_Set_Default_PHY all=0x%02x tx=0x%02x->0x%02x rx=0x%02x->0x%02x\n",
-                       origAll, origTx, params[1], origRx, params[2]);
+                printf("TB710FU BT shim: 0x2031 LE_Set_Default_PHY all=0x%02x tx=0x%02x rx=0x%02x\n",
+                       params[0], params[1], params[2]);
             }
         } else if (opcode == 0x2032u && plen == 7u) {
             const uint16_t handle = uint16_t(params[0]) | (uint16_t(params[1]) << 8);
             const uint8_t origAll = params[2], origTx = params[3], origRx = params[4];
-            if (!allowLe2mPhy) {
+            LeConnState *c = findLeConn(handle, true);
+            /* Keep LE 2M PHY enabled whenever the peer supports it (or remote features
+             * are not yet known). Only strip 2M for peers confirmed not to support 2M. */
+            if (c && c->remoteFeatKnown && !c->remoteSupports2m) {
                 params[3] = uint8_t(params[3] & ~0x02u);
                 params[4] = uint8_t(params[4] & ~0x02u);
                 if (!(params[2] & 0x01u) && params[3] == 0u) params[3] = 0x01u;
                 if (!(params[2] & 0x02u) && params[4] == 0u) params[4] = 0x01u;
             }
+            if (c) {
+                c->phyReqPending = true;
+                c->phyReqDeadlineNs = curTimeNs + kPhyUpdateTimeoutNs;
+                lastSetPhyHandle = handle;
+                lastSetPhyPendingStatus = true;
+            }
             if (lePhyLogs < 16u) {
                 ++lePhyLogs;
-                printf("TB710FU BT shim: 0x2032 LE_Set_PHY handle=0x%04x all=0x%02x tx=0x%02x->0x%02x rx=0x%02x->0x%02x\n",
-                       handle, origAll, origTx, params[3], origRx, params[4]);
+                printf("TB710FU BT shim: 0x2032 LE_Set_PHY handle=0x%04x all=0x%02x tx=0x%02x->0x%02x rx=0x%02x->0x%02x peer2m=%d\n",
+                       handle, origAll, origTx, params[3], origRx, params[4],
+                       (c && c->remoteFeatKnown) ? (int)c->remoteSupports2m : -1);
             }
         } else if (opcode == 0x0c1au && plen == 1u) {
             lastScanEnable = params[0];
@@ -232,7 +286,15 @@ struct Tb710fuBtVscShim {
         if (event == 0x0eu && len >= 7u && ev[6] == 0) {
             const uint16_t op = uint16_t(ev[4]) | (uint16_t(ev[5]) << 8);
             if (op == 0x2005u) hasRandomAddress = true;
-            if (op == 0x0c03u) hasRandomAddress = false;
+            if (op == 0x0c03u) {
+                hasRandomAddress = false;
+                clearLeConns();
+            }
+        }
+        if (event == 0x05u && len >= 7u && ev[3] == 0x00u) {
+            /* Disconnection Complete: status, handle(2), reason */
+            const uint16_t handle = uint16_t(ev[4]) | (uint16_t(ev[5]) << 8);
+            dropLeConn(handle);
         }
         if (event == 0x03u && len >= 14u) {
             /* Connection Complete: status, handle(2), bdaddr(6), link_type, encryption_enabled */
@@ -252,6 +314,11 @@ struct Tb710fuBtVscShim {
                 ++leConnects;
                 peerAddrKind = 1u;
                 for (unsigned i = 0; i < 6u; ++i) peerAddr[i] = ev[9u + i];
+                if (ev[4] == 0x00u) {
+                    const uint16_t handle = uint16_t(ev[5]) | (uint16_t(ev[6]) << 8);
+                    dropLeConn(handle);
+                    (void)findLeConn(handle, true);
+                }
                 printf("TB710FU BT: le conn complete status=0x%02x role=%u oat=%u "
                        "peer=%02x:%02x:%02x:%02x:%02x:%02x count=%u\n", ev[4], ev[7], ev[8],
                        peerAddr[5], peerAddr[4], peerAddr[3], peerAddr[2], peerAddr[1], peerAddr[0],
@@ -271,17 +338,32 @@ struct Tb710fuBtVscShim {
                 }
             } else if (sub == 0x04u && len >= 15u) {
                 /* LE Read Remote Features Complete: status, handle(2), features(8) */
+                const uint16_t handle = uint16_t(ev[5]) | (uint16_t(ev[6]) << 8);
+                if (ev[4] == 0x00u) {
+                    LeConnState *c = findLeConn(handle, true);
+                    if (c) {
+                        c->remoteFeatKnown = true;
+                        c->remoteSupports2m = (ev[8] & 0x01u) != 0u;
+                    }
+                }
                 if (lePhyLogs < 16u) {
                     ++lePhyLogs;
-                    const uint16_t handle = uint16_t(ev[5]) | (uint16_t(ev[6]) << 8);
                     printf("TB710FU BT: le remote features status=0x%02x handle=0x%04x f0=0x%02x f1=0x%02x\n",
                            ev[4], handle, ev[7], ev[8]);
                 }
             } else if (sub == 0x0cu && len >= 9u) {
                 /* LE PHY Update Complete: status, handle(2), tx_phy, rx_phy */
+                const uint16_t handle = uint16_t(ev[5]) | (uint16_t(ev[6]) << 8);
+                LeConnState *c = findLeConn(handle, true);
+                if (c) {
+                    c->phyReqPending = false;
+                    if (ev[4] == 0x00u) {
+                        if (ev[7] != 0u) c->curTxPhy = ev[7];
+                        if (ev[8] != 0u) c->curRxPhy = ev[8];
+                    }
+                }
                 if (lePhyLogs < 16u) {
                     ++lePhyLogs;
-                    const uint16_t handle = uint16_t(ev[5]) | (uint16_t(ev[6]) << 8);
                     printf("TB710FU BT: le phy update status=0x%02x handle=0x%04x tx=%u rx=%u\n",
                            ev[4], handle, ev[7], ev[8]);
                 }
@@ -291,12 +373,24 @@ struct Tb710fuBtVscShim {
                 ++leConnects;
                 peerAddrKind = 1u;
                 for (unsigned i = 0; i < 6u; ++i) peerAddr[i] = ev[9u + i];
+                if (ev[4] == 0x00u) {
+                    const uint16_t handle = uint16_t(ev[5]) | (uint16_t(ev[6]) << 8);
+                    dropLeConn(handle);
+                    (void)findLeConn(handle, true);
+                }
                 printf("TB710FU BT: le enh conn complete sub=0x%02x status=0x%02x role=%u oat=%u "
                        "peer=%02x:%02x:%02x:%02x:%02x:%02x count=%u\n", sub, ev[4], ev[7], ev[8],
                        peerAddr[5], peerAddr[4], peerAddr[3], peerAddr[2], peerAddr[1], peerAddr[0],
                        leConnects);
             }
         } else if (event == 0x0fu && len >= 7u && ev[5] == 0x32u && ev[6] == 0x20u) {
+            if (lastSetPhyPendingStatus) {
+                if (ev[3] != 0x00u) {
+                    LeConnState *c = findLeConn(lastSetPhyHandle, false);
+                    if (c) c->phyReqPending = false;
+                }
+                lastSetPhyPendingStatus = false;
+            }
             if (lePhyLogs < 16u) {
                 ++lePhyLogs;
                 printf("TB710FU BT: CS op=0x2032 status=0x%02x\n", ev[3]);
@@ -351,7 +445,6 @@ struct Tb710fuBtVscShim {
         if (f.pos == 0) {
             f.hdr[0] = b;
             f.patchCmdMask = false;
-            f.patchLeFeat = false;
             switch (b) {
             case 0x04: f.pos = 1; f.total = 3; break;
             case 0x03: f.pos = 1; f.total = 4; break;
@@ -398,12 +491,6 @@ struct Tb710fuBtVscShim {
             if (f.hdr[1] == 0x0e && f.hdr[2] == 0x44 &&
                 f.hdr[4] == 0x02 && f.hdr[5] == 0x10 && b == 0x00) {
                 f.patchCmdMask = true;
-            } else if (!allowLe2mPhy && f.hdr[1] == 0x0e && f.hdr[2] == 0x0c &&
-                       f.hdr[4] == 0x03 && f.hdr[5] == 0x20 && b == 0x00) {
-                /* Mask LE 2M PHY (bit 8) from LE_Read_Local_Supported_Features so macOS
-                 * bluetoothd stays on mandatory 1M PHY and does not stall in
-                 * LE_READY_WAIT_FOR_PHY with BLE 5.x HID peripherals on WCN7850. */
-                f.patchLeFeat = true;
             }
         } else if (f.patchCmdMask && f.pos == 25) {
             const uint8_t orig = b;
@@ -413,14 +500,6 @@ struct Tb710fuBtVscShim {
                 printf("TB710FU BT shim: patched Read_Local_Supported_Commands[18]: 0x%02x -> 0x%02x\n",
                        orig, b);
             }
-        } else if (f.patchLeFeat && f.pos == 8) {
-            const uint8_t orig = b;
-            b = uint8_t(b & ~0x01u);
-            if (logPatch && !leFeatPatched) {
-                leFeatPatched = true;
-                printf("TB710FU BT shim: patched LE_Read_Local_Supported_Features[1]: 0x%02x -> 0x%02x\n",
-                       orig, b);
-            }
         }
         ++f.pos;
         if (f.pos >= f.total) {
@@ -428,13 +507,39 @@ struct Tb710fuBtVscShim {
             f.pos = 0;
             f.total = 0;
             f.patchCmdMask = false;
-            f.patchLeFeat = false;
             // Only the logging pass owns the capture. The speculative pass in forwardRealRx runs on a
             // copy of the framer but shares this buffer, and clearing it there would throw away the
             // head of a frame whose tail has not been read yet.
             if (logPatch) evCapLen = 0;
         }
         return b;
+    }
+
+    bool tickPhyTimeouts(uint64_t nowNs) {
+        curTimeNs = nowNs;
+        /* Never inject a synthetic event mid-H4-frame from the UART. */
+        if (rxFramer.pos != 0) return false;
+        bool injected = false;
+        for (size_t i = 0; i < kMaxLeConns; ++i) {
+            LeConnState &c = leConns[i];
+            if (!c.inUse || !c.phyReqPending || nowNs < c.phyReqDeadlineNs) continue;
+            const uint8_t txPhy = c.curTxPhy ? c.curTxPhy : 1u;
+            const uint8_t rxPhy = c.curRxPhy ? c.curRxPhy : 1u;
+            const uint8_t ev[9] = {
+                0x04u, 0x3eu, 0x06u, 0x0cu, 0x00u,
+                uint8_t(c.handle & 0xffu), uint8_t((c.handle >> 8) & 0xffu),
+                txPhy, rxPhy
+            };
+            if (!enqueueRx(ev, sizeof(ev))) break;
+            c.phyReqPending = false;
+            injected = true;
+            if (lePhyLogs < 16u) {
+                ++lePhyLogs;
+                printf("TB710FU BT shim: synthesized LE_PHY_Update_Complete handle=0x%04x tx=%u rx=%u (2s watchdog)\n",
+                       c.handle, txPhy, rxPhy);
+            }
+        }
+        return injected;
     }
 
     size_t forwardRealRx(const uint8_t *p, size_t n, size_t (*deliver)(const uint8_t *, size_t)) {

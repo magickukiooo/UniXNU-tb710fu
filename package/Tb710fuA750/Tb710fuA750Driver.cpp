@@ -1813,7 +1813,7 @@ void dcvsWorker(void *, wait_result_t)
             tempValid = readGpuTemperature(thermal->getVirtualAddress(), temp);
             tempAgeNs = 0;
         }
-        const bool ok = ns && ns <= 1000000000ull && busyNs <= ns + 1000000ull && tempValid;
+        const bool ok = ns && ns <= 2500000000ull && busyNs <= ns + 1000000ull && tempValid;
         if (!ok || temp >= kCoolTemp) cooling = true;
         else if (temp <= kResumeTemp) cooling = false;
         gDcvsPeerThermal.update(now, sampled, ok, cooling);
@@ -1876,7 +1876,7 @@ void dcvsWorker(void *, wait_result_t)
         idleSleepMs = (extended && (dispBoost || touchBoost) && !cooling)
                           ? 6u
                           : ((level <= timing.idleFloor && !cooling && !touchBoost && !dispBoost && pct < 3u && fenceAgeNs >= timing.idlePollNs)
-                                 ? (!screenOn ? 250u : (extended ? policy.idleGpuMs : 40u))
+                                 ? (!screenOn ? 1000u : (extended ? policy.idleGpuMs : 40u))
                                  : ((stockDvfs == 1u) ? 16u : 32u));
         const unsigned activeFloor = (pct >= 35u && kMediumLevel > uiFloor) ? kMediumLevel : uiFloor;
         // Downshift only when the next OPP should stay below the 55% ramp-up
@@ -1914,7 +1914,7 @@ void dcvsWorker(void *, wait_result_t)
             }
         } else {
             quietNs += ns;
-            if (quietNs >= timing.idleNs) {
+            if (!screenOn || quietNs >= timing.idleNs) {
                 target = timing.idleFloor;
                 quietNs = 0;
             }

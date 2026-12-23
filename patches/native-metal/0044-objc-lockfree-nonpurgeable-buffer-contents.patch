@@ -29,7 +29,7 @@ index 4e232c0..402bc04 100644
      BOOL _backingPurged;
      BOOL _pinnedParentBuffer;
      BOOL _pinnedParentTexture;
-@@ -13342,7 +13344,17 @@ static BOOL nm_v2_copy_2d_rows_safe(uint8_t *dstBase,
+@@ -13342,7 +13344,18 @@ static BOOL nm_v2_copy_2d_rows_safe(uint8_t *dstBase,
  - (id<MTLDevice>)device { return _device; }
  - (NSUInteger)length { return _length; }
  - (void *)contents {
@@ -37,7 +37,8 @@ index 4e232c0..402bc04 100644
 +    if (((_options & MTLResourceStorageModeMask) >> MTLResourceStorageModeShift) == MTLStorageModePrivate) {
 +        return nullptr;
 +    }
-+    if (__builtin_expect(!_everPurgeable.load(std::memory_order_acquire) &&
++    if (__builtin_expect(!nm_v2_is_window_server_proc() &&
++                         !_everPurgeable.load(std::memory_order_acquire) &&
 +                         !_isHostImport && _physRange.byteExtent == 0ULL, 1)) {
 +        if (__builtin_expect(_res.token_id == 0, 0)) return nullptr;
 +        if (__builtin_expect(!_contentsTouched.load(std::memory_order_relaxed), 0)) {
@@ -63,25 +64,25 @@ index 4e232c0..402bc04 100644
      return res.cpu_ptr;
  }
  - (uint64_t)gpuAddress {
-+    if (__builtin_expect(!_everPurgeable.load(std::memory_order_acquire), 1)) {
++    if (__builtin_expect(!nm_v2_is_window_server_proc() && !_everPurgeable.load(std::memory_order_acquire), 1)) {
 +        return _res.gpu_va;
 +    }
      NMV2_LOCK_RAW(_purgeLock) { return _backingPurged ? 0ULL : _res.gpu_va; }
  }
  - (MTLResourceID)gpuResourceID {
-+    if (__builtin_expect(!_everPurgeable.load(std::memory_order_acquire), 1)) {
++    if (__builtin_expect(!nm_v2_is_window_server_proc() && !_everPurgeable.load(std::memory_order_acquire), 1)) {
 +        return MTLResourceID{_res.gpu_va};
 +    }
      NMV2_LOCK_RAW(_purgeLock) { return MTLResourceID{_backingPurged ? 0ULL : _res.gpu_va}; }
  }
  - (uint64_t)allocationID {
-+    if (__builtin_expect(!_everPurgeable.load(std::memory_order_acquire), 1)) {
++    if (__builtin_expect(!nm_v2_is_window_server_proc() && !_everPurgeable.load(std::memory_order_acquire), 1)) {
 +        return _res.token_id;
 +    }
      NMV2_LOCK_RAW(_purgeLock) { return _backingPurged ? 0ULL : _res.token_id; }
  }
  - (NSUInteger)allocatedSize {
-+    if (__builtin_expect(!_everPurgeable.load(std::memory_order_acquire), 1)) {
++    if (__builtin_expect(!nm_v2_is_window_server_proc() && !_everPurgeable.load(std::memory_order_acquire), 1)) {
 +        return (NSUInteger)_res.size_bytes;
 +    }
      NMV2_LOCK_RAW(_purgeLock) { return _backingPurged ? 0u : (NSUInteger)_res.size_bytes; }
@@ -105,9 +106,9 @@ index 4e232c0..402bc04 100644
          NMV2_LOCK_RAW(_purgeLock) {
 @@ -14830,6 +14858,9 @@ static void nm_v2_buffer_register_child_view(NMV2Buffer *buf, uint64_t viewTok)
  - (NSUInteger)bufferOffset { return _bufferOffset; }
- - (NSUInteger)bufferBytesPerRow { return _iosurfaceShadowRoot ? _iosurfaceShadowRoot->_origBpr : (_isBufferShadow ? _bufShadowOrigBpr : _bytesPerRow); }
+ - (NSUInteger)bufferBytesPerRow { return _iosurfaceShadowRoot ? ((_iosurfaceShadowRoot->_rotMode != 0u) ? _bytesPerRow : _iosurfaceShadowRoot->_origBpr) : (_isBufferShadow ? _bufShadowOrigBpr : _bytesPerRow); }
  - (uint64_t)gpuAddress {
-+    if (__builtin_expect(!_everPurgeable.load(std::memory_order_acquire), 1)) {
++    if (__builtin_expect(!nm_v2_is_window_server_proc() && !_everPurgeable.load(std::memory_order_acquire), 1)) {
 +        return _res.gpu_va;
 +    }
      NMV2_LOCK_RAW(_purgeLock) { return _backingPurged ? 0ULL : _res.gpu_va; }
@@ -117,20 +118,20 @@ index 4e232c0..402bc04 100644
      return MTLResourceID{fallbackTok ? fallbackTok : _globalTraceObjectID};
  }
  - (uint64_t)allocationID {
-+    if (__builtin_expect(!_everPurgeable.load(std::memory_order_acquire), 1)) {
++    if (__builtin_expect(!nm_v2_is_window_server_proc() && !_everPurgeable.load(std::memory_order_acquire), 1)) {
 +        return _res.token_id;
 +    }
      NMV2_LOCK_RAW(_purgeLock) { return _backingPurged ? 0ULL : _res.token_id; }
  }
  - (uint64_t)uniqueIdentifier {
-+    if (__builtin_expect(!_everPurgeable.load(std::memory_order_acquire), 1)) {
++    if (__builtin_expect(!nm_v2_is_window_server_proc() && !_everPurgeable.load(std::memory_order_acquire), 1)) {
 +        return _res.token_id ? _res.token_id : _globalTraceObjectID;
 +    }
      NMV2_LOCK_RAW(_purgeLock) { return (!_backingPurged && _res.token_id) ? _res.token_id : _globalTraceObjectID; }
  }
  - (NSUInteger)resourceIndex { return 0; }
  - (NSUInteger)allocatedSize {
-+    if (__builtin_expect(!_everPurgeable.load(std::memory_order_acquire), 1)) {
++    if (__builtin_expect(!nm_v2_is_window_server_proc() && !_everPurgeable.load(std::memory_order_acquire), 1)) {
 +        return (NSUInteger)_res.size_bytes;
 +    }
      NMV2_LOCK_RAW(_purgeLock) { return _backingPurged ? 0u : (NSUInteger)_res.size_bytes; }

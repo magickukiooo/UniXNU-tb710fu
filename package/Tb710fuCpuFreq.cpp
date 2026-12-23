@@ -541,10 +541,14 @@ void governorThread(void *, wait_result_t) {
             highFpsEnd = frameEnd = 0;
             submitWindow.reset();
         }
-        // Sample inside a 144 Hz frame during interaction. Leave static screens
-        // on the normal cadence and use the slow tier only with the panel dark.
-        const bool quietPanel = deepIdle && !fastPoll && tb710fu_backlight_is_off();
-        tb710fu_governor_wait(quietPanel ? 250u : (fastPoll ? 6u : policy.idleCpuMs), lastT);
+        // Sample inside a 144 Hz frame during interaction. When the panel is dark,
+        // step down to 250 ms (or 1000 ms in deep idle) so noisy background daemons
+        // cannot keep the governor waking at 60-125 Hz.
+        const bool darkPanel = tb710fu_backlight_is_off();
+        const unsigned waitMs = darkPanel
+                                    ? (deepIdle ? 1000u : 250u)
+                                    : (fastPoll ? 6u : policy.idleCpuMs);
+        tb710fu_governor_wait(waitMs, lastT);
         const bool screenOff = tb710fu_backlight_is_off();
         const uint64_t t = mach_absolute_time();
         const uint64_t dt = t - lastT;
@@ -615,7 +619,7 @@ void governorThread(void *, wait_result_t) {
         const uint32_t *thermalCapKHz = (gpuTemp >= thermalPol.cpuHotTemp)
                                             ? kHotCapKHz
                                             : ((gpuTemp >= thermalPol.cpuWarmTemp) ? kWarmCapKHz : nullptr);
-        const unsigned downHold = (mode == TbPower::Performance && fastPoll) ? 12u : (fastPoll ? 7u : 3u);
+        const unsigned downHold = screenOff ? 1u : ((mode == TbPower::Performance && fastPoll) ? 12u : (fastPoll ? 7u : 3u));
         unsigned newlyReady = 0;
         IOLockLock(gLock);
         for (unsigned d = 0; d < kDomains; ++d) {
@@ -669,8 +673,12 @@ void governorThread(void *, wait_result_t) {
             if (d > 0 && activity[d].quietTicks < (fastPoll ? TbPower::cpuQuietFastTicks : 6u)) {
                 while (want + 1 < l.count && l.khz[want] * 3 < l.khz[l.count - 1]) ++want;
             }
+            static constexpr uint32_t kScreenOffCapKHz[kDomains] = {
+                1152000u, 1152000u, 1152000u, 1152000u
+            };
             uint32_t cap = thermalCapKHz ? thermalCapKHz[d] : l.khz[l.count - 1];
             if (mode == TbPower::Saver && cap > TbPower::saverCapKHz[d]) cap = TbPower::saverCapKHz[d];
+            if (screenOff && cap > kScreenOffCapKHz[d]) cap = kScreenOffCapKHz[d];
             while (want > 0 && l.khz[want] > cap) --want;
             if (want > cur[d]) {
                 cur[d] = want;
@@ -720,7 +728,7 @@ void governorThread(void *, wait_result_t) {
         }
         deepIdle = deepIdleTicks >= kDeepIdleTicks;
 
-        fastPoll = highFps || framing || maxPBusy >= 350;
+        fastPoll = !screenOff && (highFps || framing || maxPBusy >= 350);
 
         if (gL3.va && (l3Ready || (rd32(gL3.va, kRegEnable) & 1))) {
             if (!l3Ready) {
@@ -754,6 +762,10 @@ void governorThread(void *, wait_result_t) {
                 } else if (!framing && !sustained) {
                     wantL3 = ceilL3;
                 }
+                if (screenOff) {
+                    const unsigned offL3 = (gL3Levels.count - 1) / 4u;
+                    if (wantL3 > offL3) wantL3 = offL3;
+                }
                 if (gpuTemp >= 900) {
                     const unsigned thermL3 = (gL3Levels.count - 1) * 90u / 100u;
                     if (wantL3 > thermL3) wantL3 = thermL3;
@@ -764,7 +776,7 @@ void governorThread(void *, wait_result_t) {
                     setL3Level(curL3);
                 } else if (wantL3 < curL3) {
                     // Hold L3 for about 66 ms when framing and 48 ms when quiet.
-                    const unsigned holdL3 = fastPoll ? 11u : 3u;
+                    const unsigned holdL3 = screenOff ? 1u : (fastPoll ? 11u : 3u);
                     if (++downL3 >= holdL3) {
                         curL3 = wantL3;
                         downL3 = 0;
@@ -829,6 +841,7 @@ void governorThread(void *, wait_result_t) {
                     if (wantDdr < floorDdr) wantDdr = floorDdr;
                 }
                 if (mode == TbPower::Saver && wantDdr > 6u) wantDdr = 6u;
+                if (screenOff && wantDdr > 2u) wantDdr = 2u;
                 if (gpuTemp >= 910 && wantDdr > 8u) {
                     wantDdr = 8u;
                 }
@@ -840,7 +853,7 @@ void governorThread(void *, wait_result_t) {
                     sendCpuDdrVote(wantDdr);
                 } else if (wantDdr < gDdr.curLevel) {
                     // About 192 ms during interaction and 64 ms on a quiet desktop.
-                    const unsigned holdDdr = fastPoll ? 32u : 4u;
+                    const unsigned holdDdr = screenOff ? 1u : (fastPoll ? 32u : 4u);
                     if (++downDdr >= holdDdr) {
                         downDdr = 0u;
                         sendCpuDdrVote(wantDdr);

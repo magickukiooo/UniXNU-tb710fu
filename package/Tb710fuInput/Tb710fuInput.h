@@ -34,6 +34,8 @@ uint32_t tb710fu_qup1_vote_update(uint32_t mask, uint32_t value);
 void tb710fu_backlight_init(void);
 bool tb710fu_backlight_power(bool on);
 bool tb710fu_backlight_is_off(void);
+uint32_t tb710fu_backlight_power_gen(void);
+bool tb710fu_backlight_native_is_zero(void);
 int tb710fu_backlight_set_level(uint32_t level);
 void tb710fu_backlight_report(void);
 int tb710fu_backlight_panel_get(int *percent);

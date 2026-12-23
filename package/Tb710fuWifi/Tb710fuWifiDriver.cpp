@@ -48,6 +48,7 @@ extern "C" void tb710fu_wifi_net_start(void);
 extern "C" void tb710fu_wifi_net_start_mac(const uint8_t mac[6]);
 extern "C" void tb710fu_wifi_net_set_link(int up, uint64_t baud);
 extern "C" void tb710fu_wifi_net_rx(const uint8_t *eth, size_t len);
+extern "C" bool tb710fu_backlight_is_off(void);
 extern "C" void sheng_wifi_net_start(const uint8_t mac[6]);
 extern "C" void sheng_wifi_system_power(bool awake);
 extern "C" void _disable_preemption(void);
@@ -1795,6 +1796,9 @@ int stageAth12k(uint32_t mode)
              * display frame; unassociated there is nothing to receive and the
              * scan retry is measured in seconds. */
             if (idle.state >= NW_STA_AUTH) waitMs = 5;
+            if (nw_wifi_stats.stage >= 4 && tb710fu_backlight_is_off()) {
+                waitMs = (idle.state >= NW_STA_AUTH) ? 40u : 100u;
+            }
             /* Before the module reports READY (stage 4) it is still loading
              * firmware and bringing up MHI, where the module's own timeouts are
              * measured in milliseconds. Keep that phase at the old 1 ms cadence

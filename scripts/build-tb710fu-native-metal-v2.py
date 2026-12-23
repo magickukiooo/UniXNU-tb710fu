@@ -24,7 +24,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-NATIVE_METAL_COMMIT = "24d15979cf470f90b312c2c5db42f41a80638e0b"
+NATIVE_METAL_COMMIT = "7b8620cbd28a257d87d67d1ce3298dd4ad7f8911"
 EXPECTED_MESA_COMMIT = "85fda3b36405bcaea8bffc64aa4f2651dc90770d"
 TRIPLE = "arm64e-apple-macos27.0"
 RUST_TRIPLE = "arm64e-apple-darwin"
@@ -65,7 +65,7 @@ DEVICE_NATIVE_METAL_PATCHES = (
     "patches/native-metal/0038-a750-flat-tls-per-draw-sds-dedup.patch",
     "patches/native-metal/0040-objc-arena-vertex-va-async-upload-and-tex-dirty-masks.patch",
     "patches/native-metal/0041-objc-async-readonly-shadow-sync-and-ws-offload.patch",
-    "patches/native-metal/0042-objc-skip-ws-capture-sync-during-scanout.patch",
+    # 0042 superseded upstream in 7b8620c (nm_v2_is_ws_in_external_update + IOSurfaceIsInUse).
     "patches/native-metal/0043-objc-prefault-iosurface-before-bo-import.patch",
     "patches/native-metal/0044-objc-lockfree-nonpurgeable-buffer-contents.patch",
     "patches/native-metal/0045-metal-plan-incremental-fused-gmem-budget.patch",
@@ -77,6 +77,7 @@ DEVICE_NATIVE_METAL_PATCHES = (
     "patches/native-metal/0051-respect-readonly-blit-targets.patch",
     "patches/native-metal/0052-host-mapped-linear-blits.patch",
     "patches/native-metal/0053-bound-bc-blits-to-selected-mip.patch",
+    "patches/native-metal/0054-ws-iosurface-oom-reclaim-and-fallback.patch",
 )
 
 DEVICE_MESA_COMPILER_PATCHES = (

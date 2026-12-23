@@ -646,16 +646,25 @@ namespace {
 uint32_t gWranglerObservationStarted;
 uint32_t gWranglerAttached;
 int gWranglerDesired;
-bool gWranglerOwnsOff;
+uint32_t gWranglerOwnsOff;
+uint32_t gWranglerOffGen;
 thread_call_t gWranglerBacklightCall;
 
 void applyWranglerBacklight(thread_call_param_t, thread_call_param_t)
 {
     const bool on = __atomic_load_n(&gWranglerDesired, __ATOMIC_ACQUIRE) != 0;
     if (on) {
-        if (gWranglerOwnsOff && tb710fu_backlight_power(true)) gWranglerOwnsOff = false;
+        if (__atomic_load_n(&gWranglerOwnsOff, __ATOMIC_ACQUIRE)) {
+            if (!tb710fu_backlight_is_off() ||
+                tb710fu_backlight_power_gen() != __atomic_load_n(&gWranglerOffGen, __ATOMIC_ACQUIRE)) {
+                __atomic_store_n(&gWranglerOwnsOff, 0u, __ATOMIC_RELEASE);
+            } else if (tb710fu_backlight_power(true)) {
+                __atomic_store_n(&gWranglerOwnsOff, 0u, __ATOMIC_RELEASE);
+            }
+        }
     } else if (!tb710fu_backlight_is_off() && tb710fu_backlight_power(false)) {
-        gWranglerOwnsOff = true;
+        __atomic_store_n(&gWranglerOffGen, tb710fu_backlight_power_gen(), __ATOMIC_RELEASE);
+        __atomic_store_n(&gWranglerOwnsOff, 1u, __ATOMIC_RELEASE);
     }
 }
 
@@ -750,20 +759,65 @@ extern "C" void tb710fu_gop_blank_now(void)
 }
 
 namespace {
+constexpr uint64_t kBlankLockScreenSuppressNs = 12000000000ULL;
 int gBlankPowerMode = -1;
 int gBlankDesired = 1;
 uint32_t gBlankOwnsOff = 0;
+uint32_t gBlankOffGen = 0;
+uint32_t gBlankSuppressedLogged = 0;
+uint64_t gBlankSleepTicks = 0;
 thread_call_t gBlankBacklightCall = nullptr;
+
+bool blankWakeSuppressElapsed()
+{
+    const uint64_t sleepTicks = __atomic_load_n(&gBlankSleepTicks, __ATOMIC_ACQUIRE);
+    const uint64_t nowTicks = mach_absolute_time();
+    uint64_t elapsedNs = 0;
+    if (sleepTicks != 0 && nowTicks >= sleepTicks) {
+        absolutetime_to_nanoseconds(nowTicks - sleepTicks, &elapsedNs);
+    }
+    return elapsedNs >= kBlankLockScreenSuppressNs;
+}
 
 void applyBlankBacklight(thread_call_param_t, thread_call_param_t)
 {
     const bool on = __atomic_load_n(&gBlankDesired, __ATOMIC_ACQUIRE) != 0;
     if (on) {
-        if (__atomic_load_n(&gBlankOwnsOff, __ATOMIC_ACQUIRE) && tb710fu_backlight_power(true)) {
-            __atomic_store_n(&gBlankOwnsOff, 0u, __ATOMIC_RELEASE);
-            printf("TB710FU GopDisplay: blank wake -> backlight ON\n");
+        if (tb710fu_backlight_native_is_zero()) {
+            return;
+        }
+        if (__atomic_load_n(&gBlankOwnsOff, __ATOMIC_ACQUIRE)) {
+            if (!tb710fu_backlight_is_off() ||
+                tb710fu_backlight_power_gen() != __atomic_load_n(&gBlankOffGen, __ATOMIC_ACQUIRE)) {
+                __atomic_store_n(&gBlankOwnsOff, 0u, __ATOMIC_RELEASE);
+                __atomic_store_n(&gBlankSuppressedLogged, 0u, __ATOMIC_RELEASE);
+                return;
+            }
+            const uint64_t sleepTicks = __atomic_load_n(&gBlankSleepTicks, __ATOMIC_ACQUIRE);
+            const uint64_t nowTicks = mach_absolute_time();
+            uint64_t elapsedNs = 0;
+            if (sleepTicks != 0 && nowTicks >= sleepTicks) {
+                absolutetime_to_nanoseconds(nowTicks - sleepTicks, &elapsedNs);
+            }
+            if (elapsedNs < kBlankLockScreenSuppressNs) {
+                /* Keep gBlankOwnsOff set so a real wake after the lock-screen
+                 * suppression window still turns the backlight back ON. */
+                if (!__atomic_exchange_n(&gBlankSuppressedLogged, 1u, __ATOMIC_ACQ_REL)) {
+                    printf("TB710FU GopDisplay: suppressing lock-screen wake (%llu ms after blank sleep) -> backlight stays OFF\n",
+                           (unsigned long long)(elapsedNs / 1000000ULL));
+                }
+                return;
+            }
+            if (tb710fu_backlight_power(true)) {
+                __atomic_store_n(&gBlankOwnsOff, 0u, __ATOMIC_RELEASE);
+                __atomic_store_n(&gBlankSuppressedLogged, 0u, __ATOMIC_RELEASE);
+                printf("TB710FU GopDisplay: blank wake -> backlight ON\n");
+            }
         }
     } else if (!tb710fu_backlight_is_off() && tb710fu_backlight_power(false)) {
+        __atomic_store_n(&gBlankOffGen, tb710fu_backlight_power_gen(), __ATOMIC_RELEASE);
+        __atomic_store_n(&gBlankSleepTicks, mach_absolute_time(), __ATOMIC_RELEASE);
+        __atomic_store_n(&gBlankSuppressedLogged, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&gBlankOwnsOff, 1u, __ATOMIC_RELEASE);
         printf("TB710FU GopDisplay: blank sleep -> backlight OFF\n");
     }
@@ -786,8 +840,9 @@ extern "C" void native_legacy_blank_power(bool off)
     // transfer. Publish both edges even before the worker owns the blank.
     // THREAD_CALL_OPTIONS_ONCE re-runs a busy call after the current pass.
     const int desired = off ? 0 : 1;
-    if (__atomic_exchange_n(&gBlankDesired, desired, __ATOMIC_ACQ_REL) != desired ||
-        (!off && __atomic_load_n(&gBlankOwnsOff, __ATOMIC_ACQUIRE))) {
+    const bool changed = (__atomic_exchange_n(&gBlankDesired, desired, __ATOMIC_ACQ_REL) != desired);
+    if (changed || (!off && __atomic_load_n(&gBlankOwnsOff, __ATOMIC_ACQUIRE) &&
+                    blankWakeSuppressElapsed())) {
         thread_call_enter(gBlankBacklightCall);
     }
 }

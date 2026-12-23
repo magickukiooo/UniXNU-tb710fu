@@ -389,7 +389,10 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
                   '    int applyStateRequest(OriginalLegacyStateRequest *request,bool powered) override {\n'
                   '        const int rc=native_legacy_parent_apply_state_request(this,request,powered);\n'
                   '        if(request)native_legacy_api_power_observed(request->skipPowered,request->powered,rc);\n'
-                  '        if(rc==0 && request && !request->skipPowered)native_legacy_power_transition(request->powered!=0);\n'
+                  '        if(rc==0 && request && !request->skipPowered) {\n'
+                  '            if(!request->powered)tbResetInflightSwaps();\n'
+                  '            native_legacy_power_transition(request->powered!=0);\n'
+                  '        }\n'
                   '        return rc;\n'
                   '    }\n'
                   '    void create_default_fb_surface() override {native_legacy_parent_create_default_surface(this);}\n')
@@ -406,12 +409,16 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
     text = text.replace(anchor, """    bool nativeBrightness=false;
     IOReturn swap_submit(IOMFBSwapRec *record,IOUserClient *client,uint32_t *result) override {
         uint64_t nits=0;
+        bool hasBrightness=false;
         if(nativeBrightness && record) {
             auto bytes=reinterpret_cast<const uint8_t *>(record);
-            if(bytes[kSwapBrightnessFlag]&1)memcpy(&nits,bytes+kSwapBrightnessNits,sizeof(nits));
+            if(bytes[kSwapBrightnessFlag]&1){
+                memcpy(&nits,bytes+kSwapBrightnessNits,sizeof(nits));
+                hasBrightness=true;
+            }
         }
         IOReturn status=native_legacy_parent_swap_submit(this,record,client,result);
-        if(status==kIOReturnSuccess && nits)tb710fu_backlight_submit_native(nits);
+        if(status==kIOReturnSuccess && hasBrightness)tb710fu_backlight_submit_native(nits);
         return status;
     }
 """ + anchor, 1)
@@ -533,7 +540,15 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
         ('        IOReturn status=native_legacy_parent_set_power_state(this,ordinal,device);\n'
          '        native_legacy_pm_observed(4,status,ordinal);return status;\n',
          '        IOReturn status=native_legacy_parent_set_power_state(this,ordinal,device);\n'
-         '        if(status==kIOReturnSuccess)native_legacy_power_transition(ordinal!=0);\n'
+         '        if(status==kIOReturnSuccess) {\n'
+         '            if(!ordinal) {\n'
+         '                if(IOWorkLoop *wl=getWorkLoop()) {\n'
+         '                    if(wl->inGate())tbResetInflightSwaps();\n'
+         '                    else (void)wl->runAction(&NativeLegacyDisplay::tbResetSwapsAction,this);\n'
+         '                }\n'
+         '            }\n'
+         '            native_legacy_power_transition(ordinal!=0);\n'
+         '        }\n'
          '        native_legacy_pm_observed(4,status,ordinal);return status;\n'),
         ('    IOReturn setDigitalOutMode(uint32_t colorID,uint32_t timingID) override {\n'
          '        if(colorID!=kDisplayColorID || timingID!=kDisplayTimingID)return kIOReturnBadArgument;\n'
@@ -2192,7 +2207,7 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '        shownSlot=pendingSlot;pendingSlot=-1;\n'
          '        stat(10);note(5,shownSlot,latchRequest);\n'
          '        const OriginalLegacySwapRequest *request=latchRequest;latchRequest=nullptr;\n'
-         '        if(!retireSwap(request,true,latchNow))return;\n'
+         '        (void)retireSwap(request,true,latchNow);\n'
          '        if(stagedRequest) {\n'
          '            if(stagedReady)flipStagedNow();\n'
          '            return;\n'
@@ -2322,6 +2337,7 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '        if(!(retire==1 || cpuPresent==1 || force))return false;\n'
          '        const OriginalLegacySwapRequest *curSwap=nullptr;\n'
          '        memcpy(&curSwap,reinterpret_cast<const unsigned char *>(this)+kLegacyCurrentSwap,sizeof(curSwap));\n'
+         '        if(tbActiveSwap && curSwap!=tbActiveSwap)tbActiveSwap=nullptr;\n'
          '        if(tbActiveSwap==request && curSwap==request) {\n'
          '            tbActiveSwap=nullptr;\n'
          '        } else {\n'
@@ -2360,8 +2376,7 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '        fenceFor=nullptr;fenceTarget=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;traceGpuComplete=false;\n'
          '        for(auto &entry: validated)entry=nullptr;\n'
          '        gpuRequest=nullptr;gpuRetired=false;transferred=false;\n',
-         '    bool cancelSwapsAfterTimeout() override {\n'
-         '        native_legacy_swap_timeouts=native_legacy_swap_timeouts+1;\n'
+         '    void tbResetInflightSwaps() {\n'
          '        disarmFenceWatch();\n'
          '        if(fenceTimer)fenceTimer->cancelTimeout();\n'
          '        if(latchTimer)latchTimer->cancelTimeout();\n'
@@ -2370,7 +2385,15 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '        clearStaged();for(auto &tk:takenSwaps)tk={};resetScanReturn();\n'
          '        fenceFor=nullptr;fenceTarget=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;traceGpuComplete=false;\n'
          '        for(unsigned i=0;i<8;++i){validated[i]=nullptr;validatedAt[i]=0;validatedAtMach[i]=0;traceRequestIds[i]=0;}\n'
-         '        gpuRequest=nullptr;gpuRetired=false;transferred=false;pendingSwapTime=0;pendingSwapAbsTime=0;tbActiveSwap=nullptr;timedKickDeferred=false;\n'),
+         '        gpuRequest=nullptr;gpuRetired=false;transferred=false;pendingSwapTime=0;pendingSwapAbsTime=0;tbActiveSwap=nullptr;timedKickDeferred=false;\n'
+         '    }\n'
+         '    static IOReturn tbResetSwapsAction(OSObject *owner,void *,void *,void *,void *) {\n'
+         '        static_cast<NativeLegacyDisplay *>(owner)->tbResetInflightSwaps();\n'
+         '        return kIOReturnSuccess;\n'
+         '    }\n'
+         '    bool cancelSwapsAfterTimeout() override {\n'
+         '        native_legacy_swap_timeouts=native_legacy_swap_timeouts+1;\n'
+         '        tbResetInflightSwaps();\n'),
         ('    IOReturn collectCompletionReports(uint32_t swapID,void *,uint32_t *,uint32_t) override {\n'
          '        auto self=reinterpret_cast<unsigned char *>(this);\n'
          '        const unsigned char *swap=nullptr;memcpy(&swap,self+kLegacyCurrentSwap,sizeof(swap));\n'

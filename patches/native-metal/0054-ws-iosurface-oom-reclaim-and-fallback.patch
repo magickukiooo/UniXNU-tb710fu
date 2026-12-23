@@ -1,0 +1,67 @@
+Subject: [TB710FU] Reclaim GPU memory and fall back on WindowServer IOSurface import OOM
+
+Under heavy multi-app memory pressure on 8 GiB TB710FU, SkyLight window capture
+(WS::Capture::create_iosurface_for_window_list -> CaptureSurfaceMetal::Populate
+-> MetalIOSurfaceBacking::PrepareForUse) calls newTextureWithDescriptor:iosurface:plane:.
+If _acquireIoSurfaceRootForDevice:, nm_v2_resource_create_view, or
+_acquireShadowRootForDevice: fails with OOM, returning nil triggers
+MetalBacking::AbortWithTextureInfo -> abort() (SIGABRT) and crashes the desktop.
+
+Before returning nil to WindowServer on those allocation/view failure sites,
+reclaim idle GPU pools via _reclaimGpuMemoryForAllocFailure and fall back to an
+owned texture (matching patch 0029's iosurface_empty_geom guard) so WindowServer
+stays alive under memory pressure.
+
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -41952,6 +41952,16 @@
+             }
+         }
+         if (!root && !p0NeedsShadow && !p1NeedsShadow) {
++            if (nm_v2_is_window_server_proc()) {
++                [st _reclaimGpuMemoryForAllocFailure];
++                id<MTLTexture> fallbackTex = [self newTextureWithDescriptor:desc];
++                if (fallbackTex) {
++                    nm_v2_oslog_err("iosurface_alloc_err: WindowServer fallback owned texture rc=%d %lux%lu mtlFmt=%lu",
++                                    rootRc, (unsigned long)desc.width, (unsigned long)desc.height,
++                                    (unsigned long)desc.pixelFormat);
++                    return fallbackTex;
++                }
++            }
+             nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_alloc_err", desc, fmt, rootRc, st->_dev);
+             return nil;
+         }
+@@ -41985,7 +41995,17 @@
+                                              (uint32_t)bpr, &activeInfo);
+             if (viewRc != NM_V2_OK) {
+                 nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "iosurface_view_err", desc, fmt, viewRc, st->_dev);
+                 [st _releaseIoSurfaceRoot:root];
++                if (nm_v2_is_window_server_proc()) {
++                    [st _reclaimGpuMemoryForAllocFailure];
++                    id<MTLTexture> fallbackTex = [self newTextureWithDescriptor:desc];
++                    if (fallbackTex) {
++                        nm_v2_oslog_err("iosurface_view_err: WindowServer fallback owned texture rc=%d %lux%lu mtlFmt=%lu",
++                                        viewRc, (unsigned long)desc.width, (unsigned long)desc.height,
++                                        (unsigned long)desc.pixelFormat);
++                        return fallbackTex;
++                    }
++                }
+                 return nil;
+             }
+ 
+@@ -42126,5 +42146,15 @@
+         if (!p0ShadowRoot) {
+             cleanupPartial();
++            if (nm_v2_is_window_server_proc()) {
++                [st _reclaimGpuMemoryForAllocFailure];
++                id<MTLTexture> fallbackTex = [self newTextureWithDescriptor:desc];
++                if (fallbackTex) {
++                    nm_v2_oslog_err("shadow_p0_root_err: WindowServer fallback owned texture rc=%d %lux%lu mtlFmt=%lu",
++                                    srRc, (unsigned long)desc.width, (unsigned long)desc.height,
++                                    (unsigned long)desc.pixelFormat);
++                    return fallbackTex;
++                }
++            }
+             nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "shadow_p0_root_err", desc, fmt, srRc, st->_dev);
+             return nil;
+         }

@@ -414,7 +414,10 @@ def main():
     archive.unlink(missing_ok=True)
     objects, commands = [], {}
     xnu = tree / '.cache/xnu-work'
-    includes = [PACKAGE, tree / 'refer/Tb710fuArmCpu', xnu / 'osfmk', xnu / 'libkern', xnu / 'bsd']
+    armcpu_dir = tree / 'refer/Tb710fuArmCpu'
+    if not armcpu_dir.exists():
+        armcpu_dir = (tree / 'components.toml').resolve().parent / 'out/feeds/ArmCpu-55c46b3e'
+    includes = [PACKAGE, armcpu_dir, xnu / 'osfmk', xnu / 'libkern', xnu / 'bsd']
 
     for source in C_SOURCES + BSD_SOURCES:
         output = OUT / (source.stem + '.o')

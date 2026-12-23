@@ -67,7 +67,7 @@
 -    IOSurfaceUnlock(iosurface, kIOSurfaceLockReadOnly, nullptr);
 +    IOSurfaceUnlock(iosurface, lockOpts, nullptr);
  
-     if (!surfBase || !planeBase || allocSize == 0 || bpr == 0 || planeHeight == 0) {
+     if (!surfBase || !planeBase || allocSize == 0 || bpr == 0 || planeWidth == 0 || planeHeight == 0) {
 +        uint32_t purgeState = 0xFFFFFFFFu;
 +        const kern_return_t purgeKr = IOSurfaceSetPurgeable(iosurface, kIOSurfacePurgeableKeepCurrent, &purgeState);
 +        nm_v2_oslog_err(
