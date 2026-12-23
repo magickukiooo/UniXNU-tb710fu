@@ -24,7 +24,7 @@ env:
   HOMEBREW_NO_INSTALL_CLEANUP: 1
   HOMEBREW_NO_ENV_HINTS: 1
   DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
-  UNIXNU_COMMIT: 0c1bac3d51a3009dca1708b15a5198f4b43d057a
+  UNIXNU_COMMIT: 24d4779e28a6536f18d42bdcb1ea5ce8f5a09009
   MESA_COMMIT: 85fda3b36405bcaea8bffc64aa4f2651dc90770d
   GPU_ADDON_BUDGET: 12582912
 
@@ -43,7 +43,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: UniXNU/NativeMetal
-          ref: 24d15979cf470f90b312c2c5db42f41a80638e0b
+          ref: 7b8620cbd28a257d87d67d1ce3298dd4ad7f8911
           path: external/NativeMetal
           persist-credentials: false
 
@@ -51,7 +51,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: UniXNU/UniXNU
-          ref: 0c1bac3d51a3009dca1708b15a5198f4b43d057a
+          ref: 24d4779e28a6536f18d42bdcb1ea5ce8f5a09009
           path: .work/UniXNU
           persist-credentials: false
 
