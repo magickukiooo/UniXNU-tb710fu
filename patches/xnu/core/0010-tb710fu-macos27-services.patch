@@ -24,10 +24,11 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 index b2471ae..846ef93 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -9732,6 +9732,10 @@ native_owner_macos_data_prepare(proc_t p, user_addr_t scratch)
+@@ -9732,7 +9732,11 @@ native_owner_macos_data_prepare(proc_t p, user_addr_t scratch)
  	if (!error) native_owner_macos_addon_sbin(p, scratch);
  	if (!error) native_owner_macos_boot_shims(p, scratch);
  	if (!error) native_gpu_addon_release();
+ 	if (!error) native_owner_macos_materialize_library_apple();
 +#if defined(XNU_TB710FU_MACOS27_SERVICES) && XNU_TB710FU_MACOS27_SERVICES
 +	extern int native_boot_watchdog_policy_apply(proc_t, user_addr_t);
 +	if (!error) (void)native_boot_watchdog_policy_apply(p, scratch);
