@@ -1,0 +1,14 @@
+Subject: [TB710FU] Declare _everPurgeable on NMV2Buffer for 0046 pool
+
+CI compile of 0046 fails with undeclared _everPurgeable in NMV2Buffer
+dealloc. Add the ivar to NMV2Buffer (0044 intended declaration).
+
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -11194,5 +11194,6 @@
+     std::atomic<uint64_t> _purgeGen;
++    std::atomic<bool> _everPurgeable;
+     BOOL _backingPurged;
+     BOOL _isArgumentBuffer;
+ }
