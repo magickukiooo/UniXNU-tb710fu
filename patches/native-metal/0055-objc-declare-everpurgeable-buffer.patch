@@ -1,14 +1,16 @@
-Subject: [TB710FU] Declare _everPurgeable on NMV2Buffer for 0046 pool
+Subject: [TB710FU] Use purgeable state in 0046 pool dealloc check
 
-CI compile of 0046 fails with undeclared _everPurgeable in NMV2Buffer
-dealloc. Add the ivar to NMV2Buffer after _isArgumentBuffer.
+CI compile fails with undeclared _everPurgeable in NMV2Buffer dealloc
+even though 0044 declares it. Use current purgeable state instead.
 
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-@@ -11196,4 +11196,5 @@
-     BOOL _backingPurged;
-     BOOL _isArgumentBuffer;
-+    std::atomic<bool> _everPurgeable;
- }
- @property(copy, nullable) NSString *label;
+@@ -15456,7 +15456,7 @@
+         BOOL recycled = NO;
+         if (!nm_v2_small_buf_view_pool_disabled() && dev && st && _res.token_id != 0 &&
+-            !_everPurgeable.load(std::memory_order_acquire) && !_backingPurged &&
++            _purgeableState == MTLPurgeableStateNonVolatile && !_backingPurged &&
+             _childViewPinCount == 0u && !_hasChildView.load(std::memory_order_acquire) &&
+             _physRange.byteExtent == 0ULL && !_gpuEverWritten.load(std::memory_order_acquire)) {
+             recycled = [st _recycleSmallBufViewSlab:_smallSlab
