@@ -78,6 +78,7 @@ DEVICE_NATIVE_METAL_PATCHES = (
     "patches/native-metal/0052-host-mapped-linear-blits.patch",
     "patches/native-metal/0053-bound-bc-blits-to-selected-mip.patch",
     "patches/native-metal/0054-ws-iosurface-oom-reclaim-and-fallback.patch",
+    "patches/native-metal/0055-objc-declare-everpurgeable-buffer.patch",
 )
 
 DEVICE_MESA_COMPILER_PATCHES = (
