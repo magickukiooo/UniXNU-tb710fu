@@ -684,7 +684,7 @@ def build_native_metal_v2(
     addon_bin.unlink(missing_ok=True)
     make_addon = framework / "scripts/make-gpu-addon.py"
     require(make_addon.is_file(), f"Missing {make_addon}")
-    addon_cmd = [sys.executable, make_addon, "--prefix", "GPUBundles", "--no-daemon"]
+    addon_cmd = [sys.executable, make_addon, "--prefix", "GPUBundles", "--no-daemon", "--allow-no-shader-cache"]
     if publish:
         addon_cmd.append("--publish")
     addon_cmd.append(addon_bin)
