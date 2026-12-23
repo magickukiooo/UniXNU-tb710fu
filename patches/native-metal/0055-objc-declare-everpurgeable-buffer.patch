@@ -6,7 +6,7 @@ even though 0044 declares it. Use current purgeable state instead.
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-@@ -15456,7 +15456,7 @@
+@@ -15456,6 +15456,6 @@
          BOOL recycled = NO;
          if (!nm_v2_small_buf_view_pool_disabled() && dev && st && _res.token_id != 0 &&
 -            !_everPurgeable.load(std::memory_order_acquire) && !_backingPurged &&
