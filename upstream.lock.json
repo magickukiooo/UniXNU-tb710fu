@@ -2,7 +2,7 @@
   "schema": 1,
   "unixnu": {
     "repository": "UniXNU/UniXNU",
-    "commit": "0c1bac3d51a3009dca1708b15a5198f4b43d057a"
+    "commit": "24d4779e28a6536f18d42bdcb1ea5ce8f5a09009"
   },
   "os_profile": "macos-27.3-26C5035r",
   "uefi": {
