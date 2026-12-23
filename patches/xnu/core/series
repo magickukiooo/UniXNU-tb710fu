@@ -1,7 +1,6 @@
 0001-tb710fu-gate-owner-authenticated-open.patch
 0002-tb710fu-gate-optional-exit-trace.patch
 0003-tb710fu-kernel-stack-alignment.patch
-0004-native-4k-bootstrap-pool-9g.patch
 0005-tb710fu-cdc-kernel-log-tap.patch
 0006-tb710fu-source-storage-start.patch
 0007-tb710fu-cdc-start.patch
