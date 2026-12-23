@@ -323,7 +323,7 @@ The pool checks the purge history recorded by patch 0044 at deallocation.
 -            _res.token_id = 0;
 +        BOOL recycled = NO;
 +        if (!nm_v2_small_buf_view_pool_disabled() && dev && st && _res.token_id != 0 &&
-+            !_everPurgeable.load(std::memory_order_acquire) && !_backingPurged &&
++            _purgeableState == MTLPurgeableStateNonVolatile && !_backingPurged &&
 +            _childViewPinCount == 0u && !_hasChildView.load(std::memory_order_acquire) &&
 +            _physRange.byteExtent == 0ULL && !_gpuEverWritten.load(std::memory_order_acquire)) {
 +            recycled = [st _recycleSmallBufViewSlab:_smallSlab
