@@ -9,14 +9,14 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
 index c78c94f..8e52eb6 100644
 --- a/osfmk/arm/pmap/pmap.c
 +++ b/osfmk/arm/pmap/pmap.c
-@@ -127,9 +127,13 @@ sart_bootstrap(void)
+@@ -127,11 +127,15 @@ sart_bootstrap(void)
  
-+#if defined(XNU_ARM64_16K_PAGES) && XNU_ARM64_16K_PAGES
-+/* Dynamic root allocations are for TTBR0. TTBR1 is allocated at bootstrap. */
-+#define PMAP_L1_MAX_ENTRY (ARM_PTE_T0_REGION_MASK(TCR_EL1_BOOT) >> ARM_TT_L1_SHIFT)
-+#else
+ #if defined(XNU_ARM64_16K_PAGES) && XNU_ARM64_16K_PAGES
+ /* Dynamic root allocations are for TTBR0. TTBR1 is allocated at bootstrap. */
+ #define PMAP_L1_MAX_ENTRY (ARM_PTE_T0_REGION_MASK(TCR_EL1_BOOT) >> ARM_TT_L1_SHIFT)
+ #else
  #define PMAP_L1_MAX_ENTRY (ARM_PTE_T1_REGION_MASK(TCR_EL1_BOOT) >> ARM_TT_L1_SHIFT)
-+#endif
+ #endif
  #define PMAP_ROOT_ALLOC_SIZE ((PMAP_L1_MAX_ENTRY + 1) * sizeof(tt_entry_t))
 +#if TB710FU_ARM64E_4K_USER_VA
 +_Static_assert(((ARM_PTE_T0_REGION_MASK(TCR_EL1_4KB) >> ARM_4K_TT_L0_SHIFT) + 1) *
