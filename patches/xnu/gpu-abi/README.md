@@ -7,7 +7,7 @@ All other macOS 27.3 GPU kernel infrastructure (`zzy-native-gpu-addon-mount`, `z
 ## Patch Inventory
 - `0001-tb710fu-adreno-pmap-user-mappings.patch` — Exports `native_pmap_user_mappings(ppnum_t, void **, uint64_t *, char *)` in `osfmk/arm/pmap/pmap.c` (gated by `XNU_TB710FU_GPU_ABI=1`) so `drivers/Adreno740/NativeAdrenoMemory.cpp` can audit 4 KiB CPU user aliases before releasing wired GPU pages.
 - `0002-tb710fu-scanout-writecombine.patch` — Maps stock TB710FU `/reserved-memory/splash_region` (`0xd5100000..0xd7c00000`) as Normal Non-Cacheable / Write-Combine (`CACHE_ATTRINDX_WRITECOMB | SH_OUTER_MEMORY`) in `osfmk/arm/pmap/pmap.c` (gated by `XNU_TB710FU_GPU_ABI=1`) so GOP scanout copies avoid uncached Device-nGnRnE stalls.
-- `0003-tb710fu-bindfs-rootless-label.patch` — Propagates Sandbox `rootless_protect=1` on boot-time read-only `bindfs` mirrors (`bsd/miscfs/bindfs/bind_vfsops.c`) and hides `MNT_UNION` from kexts on read-only `bindfs` (`bsd/vfs/kpi_vfs.c`) so `gpu-bundle-system=1` passes `gpu_bundle_find_trusted` for sandboxed macOS 27.3 Metal clients (Wallpaper, OSD, ControlCenter, WebKit).
+- `0003-tb710fu-bindfs-rootless-label.patch` — Hides `MNT_UNION` from kexts on read-only `bindfs` (`bsd/vfs/kpi_vfs.c` `vfs_flags()`) so sandboxed macOS 27.3 Metal clients (Wallpaper, OSD, ControlCenter, WebKit) can map the GPU bundle. Rootless-label propagation is now supplied by framework `gpubundle-system-extensions-view` (`BINDM_INHERIT_DEVVP`); the original `bind_vfsops.c` hunk was trimmed when framework 24d4779 superseded it.
 
 ## Hygiene Rules
 - Never modify `patches/xnu/core/` to fix GPU ABI or driver issues.

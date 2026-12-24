@@ -1,43 +1,17 @@
-Subject: [PATCH] tb710fu: propagate bindfs rootless mount label and hide MNT_UNION from kexts
+Subject: [PATCH] tb710fu: hide MNT_UNION from kexts on read-only bindfs
 
 Origin-Commit: breezeczz/UniXNU-caihong@5052611 (patches/xnu/opd2404-bindfs-mount-label.patch)
-Upstream-Ref: UniXNU/UniXNU@0c1bac3d51a3009dca1708b15a5198f4b43d057a (gpubundle-system-extensions-view.patch)
-Reason: Sandbox.kext's _hook_mount_label_associate writes into vfs_mntlabel(mp)
-based on mp->mnt_flag (MNT_ROOTFS) rather than its third label argument, so a
-boot-time bindfs mirror of /System/Volumes/Data onto /System/Library/Extensions
-(gpu-bundle-system=1) never gets rootless_protect=1 and gpu_bundle_find_trusted
-rejects NativeAdrenoMetal.bundle. Propagate rootless protection for boot-time
-read-only bindfs mirrors of root or /System/Volumes/Data, and hide MNT_UNION
-from kexts on read-only bindfs mounts in vfs_flags() so sandboxed processes
-(WallpaperImageExtension, OSDUIHelper, ControlCenter, WebKit) can map the GPU bundle.
-Verification: Clean git apply --check against post-core XNU tree + macos-kernel.yml prelink.
+Upstream-Ref: UniXNU/UniXNU@24d4779 (gpubundle-system-extensions-view.patch)
+Reason: Framework 24d4779 gpubundle-system-extensions-view now propagates
+Sandbox rootless protection itself via BINDM_INHERIT_DEVVP (bind_vfsops.c
+passes mp to mount_label_associate and vfs_devvp() returns the backing
+rootfs devvp), superseding this patch's original bind_vfsops.c hunk, whose
+context no longer applies. Keep only the vfs_flags() hunk: hide MNT_UNION
+from kexts on read-only bindfs mounts so sandboxed processes
+(WallpaperImageExtension, OSDUIHelper, ControlCenter, WebKit) can map the
+GPU bundle; framework provides no equivalent.
+Verification: macos-kernel.yml CI patch application + prelink.
 
-diff --git a/bsd/miscfs/bindfs/bind_vfsops.c b/bsd/miscfs/bindfs/bind_vfsops.c
-index 1111111..2222222 100644
---- a/bsd/miscfs/bindfs/bind_vfsops.c
-+++ b/bsd/miscfs/bindfs/bind_vfsops.c
-@@ -282,6 +282,21 @@
- 	/* Associate the mac label information from the mirrored filesystem with the
- 	 * mirror */
- 	MAC_PERFORM(mount_label_associate, cred, vnode_mount(lowerrootvp), vfs_mntlabel(mp));
-+#if CONFIG_MACF
-+	{
-+		mount_t lower_mp = vnode_mount(lowerrootvp);
-+		if (native_bindfs_boot_mount && lower_mp != NULL && vfs_mntlabel(mp) != NULL &&
-+		    ((lower_mp->mnt_flag & MNT_ROOTFS) ||
-+		     strcmp(lower_mp->mnt_vfsstat.f_mntonname, "/System/Volumes/Data") == 0)) {
-+			uint32_t saved_flag = mp->mnt_flag;
-+			mp->mnt_flag |= MNT_ROOTFS;
-+			MAC_PERFORM(mount_label_associate, cred, mp, vfs_mntlabel(mp));
-+			mp->mnt_flag = saved_flag;
-+			printf("bindfs: propagated rootless mount label from %s to %s\n",
-+			    lower_mp->mnt_vfsstat.f_mntonname, sp->f_mntonname);
-+		}
-+	}
-+#endif
- 
- 	BINDFSDEBUG("lower %s, alias at %s\n", sp->f_mntfromname, sp->f_mntonname);
- 	return 0;
 diff --git a/bsd/vfs/kpi_vfs.c b/bsd/vfs/kpi_vfs.c
 index 1111111..2222222 100644
 --- a/bsd/vfs/kpi_vfs.c
