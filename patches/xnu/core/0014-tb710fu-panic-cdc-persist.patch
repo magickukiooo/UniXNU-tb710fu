@@ -6,24 +6,6 @@ Reason: TB710FU has no iBoot panic VRAM (gPanicBase == 0 -> panic_info == NULL);
 PE_update_panicheader_nestedpanic() and SavePanicInfo() against NULL deref / spin, and
 drain/hold DWC3 CDC across panic exit paths with zero ramoops dependencies.
 
-diff --git a/osfmk/arm/model_dep.c b/osfmk/arm/model_dep.c
-index be2252c..721f06d 100644
---- a/osfmk/arm/model_dep.c
-+++ b/osfmk/arm/model_dep.c
-@@ -948,6 +948,13 @@ SavePanicInfo(
- 	 * and see your PC here, look down a few frames to see your
- 	 * early-boot panic there.
- 	 */
-+#if defined(XNU_TB710FU_MACOS27_SERVICES) && XNU_TB710FU_MACOS27_SERVICES
-+	if (!panic_info) {
-+		printf("TB710FU boot-policy: no embedded panic header; panic info save skipped\n");
-+		return;
-+	}
-+#endif
-+
- 	while (!panic_info || panic_info->eph_panic_log_offset == 0) {
- 		// rdar://87170225 (PanicHardening: audit panic code for naked spinloops)
- 		// rdar://88094367 (Add test hooks for panic at different stages in XNU)
 diff --git a/osfmk/kdp/output_stages/out_shmem.c b/osfmk/kdp/output_stages/out_shmem.c
 index cc8b63f..5aa042e 100644
 --- a/osfmk/kdp/output_stages/out_shmem.c
@@ -99,17 +81,3 @@ index c3b6ac2..fed5fb4 100644
  #if CONFIG_KDP_INTERACTIVE_DEBUGGING
  	/*
  	 * If reboot on panic is enabled and the caller of panic indicated that we should skip
-diff --git a/pexpert/arm/pe_init.c b/pexpert/arm/pe_init.c
-index fd449f7..f466519 100644
---- a/pexpert/arm/pe_init.c
-+++ b/pexpert/arm/pe_init.c
-@@ -737,8 +737,7 @@ PE_update_panicheader_nestedpanic()
- 	 * if the panic header pointer is bogus (e.g. someone stomped on it) then bail.
- 	 */
- 	if (!panic_info) {
--		/* if this happens in development then blow up bigly */
--		assert(panic_info);
-+		/* No iBoot panic VRAM region on TB710FU; avoid nested panic so the CDC panic loop stays reachable. */
- 		return;
- 	}
- 
