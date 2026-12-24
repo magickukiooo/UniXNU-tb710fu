@@ -17,6 +17,10 @@ divisors slightly earlier (16/20/28/40) so light/normal usage still stays 100%
 in RAM with zero swap I/O, and allow fallback swapout when free pages dip
 below vm_page_free_min while the compressor already holds >1/3 of available
 memory.
+
+Note: swap-condition/jetsam hunks dropped; framework 24d4779
+macos-jetsam-swap-policy.patch supersedes them. Only the
+<=8GiB divisor tuning remains.
 diff --git a/osfmk/vm/vm_compressor.c b/osfmk/vm/vm_compressor.c
 --- a/osfmk/vm/vm_compressor.c
 +++ b/osfmk/vm/vm_compressor.c
@@ -32,40 +36,3 @@ diff --git a/osfmk/vm/vm_compressor.c b/osfmk/vm/vm_compressor.c
  	} else {
  		vm_compressor_minorcompact_threshold_divisor = 20;
  		vm_compressor_majorcompact_threshold_divisor = 25;
-@@ -2847,6 +2852,13 @@ vm_compressor_swapout_conditions_met(void)
- 		should_swap = true;
- 		vmcs_stats.free_count_below_reserve++;
- 	}
-+#if XNU_TARGET_OS_OSX
-+	if (vm_page_free_count < vm_page_free_min &&
-+	    VM_PAGE_COMPRESSOR_COUNT > (AVAILABLE_MEMORY / 3)) {
-+		should_swap = true;
-+		vmcs_stats.free_count_below_reserve++;
-+	}
-+#endif /* XNU_TARGET_OS_OSX */
- 	return should_swap;
- }
- 
-@@ -2881,7 +2893,7 @@ compressor_needs_to_swap()
- 
- check_if_low_space:
- 
--#if CONFIG_JETSAM
-+#if CONFIG_JETSAM && !XNU_TARGET_OS_OSX
- 	if (compressor_is_thrashing || vm_compressor_low_on_space()) {
- 		if (vm_compressor_thrashing_detected == FALSE) {
- 			vm_compressor_thrashing_detected = TRUE;
-@@ -2912,11 +2924,11 @@ check_if_low_space:
- 			memorystatus_respond_to_swap_exhaustion();
- 		}
- 	}
--#else /* CONFIG_JETSAM */
-+#else /* CONFIG_JETSAM && !XNU_TARGET_OS_OSX */
- 	if (should_swap && vm_swap_low_on_space()) {
- 		memorystatus_respond_to_swap_exhaustion();
- 	}
--#endif /* CONFIG_JETSAM */
-+#endif /* CONFIG_JETSAM && !XNU_TARGET_OS_OSX */
- 
- 	if (should_swap == false) {
- 		/*
