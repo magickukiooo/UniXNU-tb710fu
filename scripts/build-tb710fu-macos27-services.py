@@ -187,128 +187,19 @@ OSDefineOperatorMethods(NativeAES)
 extern "C" IOService *native_aes_allocate(void) { return OSTypeAlloc(NativeAES); }'''
     aes_text = orig_aes.replace(anchor_methods, hw_overrides, 1).replace(macro_aes, aes_binding, 1)
 
-    # Backport UniXNU/SoftwareAES@e060206f: per-device 0x899 wrapping key for FairPlayIOKit
-    # (/private/var/db/adi & /private/var/db/fpsd), RAII key scrubbing, and unsupported selector tracking.
-    aes_counters_old = (
-        'volatile uint32_t native_aes_unsupported_key = 0;\n'
-        'volatile uint32_t native_aes_nonce_key_uses = 0;'
-    )
-    aes_counters_new = (
-        'volatile uint32_t native_aes_unsupported_key = 0;\n'
-        'volatile uint32_t native_aes_last_unsupported_selector = 0;\n'
-        'volatile uint32_t native_aes_nonce_key_uses = 0;\n'
-        'volatile uint32_t native_aes_fairplay_key_uses = 0;'
-    )
-    aes_keyfn_old = (
-        'enum : uint32_t { kNonceEntangleSelector = 0x8a4 };\n'
-        'static bool nonceEntangleKey(IOAESKeyData *out)\n'
-        '{\n'
-        '  uint64_t chip = 0;\n'
-        '  if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {\n'
-        '    OSData *id = OSDynamicCast(OSData, chosen->getProperty("unique-chip-id"));\n'
-        '    if (id && id->getLength() >= sizeof(chip)) memcpy(&chip, id->getBytesNoCopy(), sizeof(chip));\n'
-        '    chosen->release();\n'
-        '  }\n'
-        '  if (!chip) return false;\n'
-        '  static const char label[] = "UniXNU software AES key 0x8a4";\n'
-        '  unsigned char digest[SHA256_DIGEST_LENGTH];\n'
-        '  SHA256_CTX context;\n'
-        '  SHA256_Init(&context);\n'
-        '  SHA256_Update(&context, label, sizeof(label));\n'
-        '  SHA256_Update(&context, &chip, sizeof(chip));\n'
-        '  SHA256_Final(digest, &context);\n'
-        '  memset(out, 0, sizeof(*out));\n'
-        '  out->bits = 128;\n'
-        '  memcpy(out->bytes, digest, 16);\n'
-        '  cc_clear(sizeof(digest), digest);\n'
-        '  return true;\n'
-        '}'
-    )
-    aes_keyfn_new = (
-        'enum : uint32_t { kFairPlayLocalKeySelector = 0x899, kNonceEntangleSelector = 0x8a4 };\n'
-        'static const char kFairPlayKeyLabel[] = "UniXNU software AES key 0x899";\n'
-        'static const char kNonceKeyLabel[] = "UniXNU software AES key 0x8a4";\n'
-        'static bool readUniqueChipId(uint64_t *chipOut)\n'
-        '{\n'
-        '  uint64_t chip = 0;\n'
-        '  if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {\n'
-        '    OSData *id = OSDynamicCast(OSData, chosen->getProperty("unique-chip-id"));\n'
-        '    if (id && id->getLength() >= sizeof(chip)) memcpy(&chip, id->getBytesNoCopy(), sizeof(chip));\n'
-        '    chosen->release();\n'
-        '  }\n'
-        '  if (!chip) return false;\n'
-        '  if (chipOut) *chipOut = chip;\n'
-        '  return true;\n'
-        '}\n'
-        'static bool derivedDeviceKey(const char *label, size_t labelBytes, IOAESKeyData *out)\n'
-        '{\n'
-        '  uint64_t chip = 0;\n'
-        '  if (!readUniqueChipId(&chip)) return false;\n'
-        '  unsigned char digest[SHA256_DIGEST_LENGTH];\n'
-        '  SHA256_CTX context;\n'
-        '  SHA256_Init(&context);\n'
-        '  SHA256_Update(&context, label, labelBytes);\n'
-        '  SHA256_Update(&context, &chip, sizeof(chip));\n'
-        '  SHA256_Final(digest, &context);\n'
-        '  memset(out, 0, sizeof(*out));\n'
-        '  out->bits = 128;\n'
-        '  memcpy(out->bytes, digest, 16);\n'
-        '  cc_clear(sizeof(digest), digest);\n'
-        '  cc_clear(sizeof(context), &context);\n'
-        '  cc_clear(sizeof(chip), &chip);\n'
-        '  return true;\n'
-        '}'
-    )
-    aes_sup_old = '  bool isKeySupported(unsigned selector) override { return selector == 0 || selector == kNonceEntangleSelector; }'
-    aes_sup_new = (
-        '  bool isKeySupported(unsigned selector) override {\n'
-        '    if (selector == 0) return true;\n'
-        '    if (selector == kFairPlayLocalKeySelector || selector == kNonceEntangleSelector)\n'
-        '      return readUniqueChipId(nullptr);\n'
-        '    return false;\n'
-        '  }'
-    )
-    aes_perform_old = (
-        '  IOAESKeyData derived = {};\n'
-        '  if (key->selector == kNonceEntangleSelector && key->bits == 128 && nonceEntangleKey(&derived)) {\n'
-        '    __atomic_fetch_add(&native_aes_nonce_key_uses, 1, __ATOMIC_RELAXED);\n'
-        '    key = &derived;\n'
-        '  }\n'
-        '  if (key->selector || (operation != IOAESEncrypt && operation != IOAESDecrypt)) {\n'
-        '    __atomic_fetch_add(&native_aes_unsupported_key, 1, __ATOMIC_RELAXED);\n'
-        '    return kIOReturnUnsupported;\n'
-        '  }'
-    )
-    aes_perform_new = (
-        '  IOAESKeyData derived = {};\n'
-        '  struct DerivedKeyScrubber {\n'
-        '    IOAESKeyData *data;\n'
-        '    ~DerivedKeyScrubber() { cc_clear(sizeof(*data), data); }\n'
-        '  } derivedScrubber{&derived};\n'
-        '  if (key->selector == kNonceEntangleSelector && key->bits == 128 &&\n'
-        '      derivedDeviceKey(kNonceKeyLabel, sizeof(kNonceKeyLabel), &derived)) {\n'
-        '    __atomic_fetch_add(&native_aes_nonce_key_uses, 1, __ATOMIC_RELAXED);\n'
-        '    key = &derived;\n'
-        '  } else if (key->selector == kFairPlayLocalKeySelector && key->bits == 128 &&\n'
-        '             derivedDeviceKey(kFairPlayKeyLabel, sizeof(kFairPlayKeyLabel), &derived)) {\n'
-        '    __atomic_fetch_add(&native_aes_fairplay_key_uses, 1, __ATOMIC_RELAXED);\n'
-        '    key = &derived;\n'
-        '  }\n'
-        '  if (key->selector || (operation != IOAESEncrypt && operation != IOAESDecrypt)) {\n'
-        '    if (key->selector) __atomic_store_n(&native_aes_last_unsupported_selector, key->selector, __ATOMIC_RELAXED);\n'
-        '    __atomic_fetch_add(&native_aes_unsupported_key, 1, __ATOMIC_RELAXED);\n'
-        '    return kIOReturnUnsupported;\n'
-        '  }'
-    )
-    for label, old, new in (
-        ('counters', aes_counters_old, aes_counters_new),
-        ('keyfn', aes_keyfn_old, aes_keyfn_new),
-        ('isKeySupported', aes_sup_old, aes_sup_new),
-        ('performAES', aes_perform_old, aes_perform_new),
+    # Pinned SoftwareAES (framework 24d4779) already includes and supersedes the
+    # e060206f backport this script used to apply: 0x899 FairPlay + 0x8a4 nonce
+    # derived keys (plus 0x89c streaming), RAII key scrubbing, and the
+    # unsupported-selector/fairplay counters. Verify the markers instead of
+    # transforming old anchors that no longer exist.
+    for marker in (
+        'native_aes_fairplay_key_uses',
+        'native_aes_last_unsupported_selector',
+        'kFairPlayLocalKeySelector = 0x899',
+        'DerivedKeyScrubber',
     ):
-        if aes_text.count(old) != 1:
-            raise SystemExit(f'NativeAES.cpp {label} anchor changed')
-        aes_text = aes_text.replace(old, new, 1)
+        if marker not in aes_text:
+            raise SystemExit(f'NativeAES.cpp upstream marker missing: {marker}')
     gen_aes = output / 'NativeAES.cpp'
     gen_aes.write_text(aes_text)
 
@@ -335,48 +226,23 @@ extern "C" IOService *native_aes_allocate(void) { return OSTypeAlloc(NativeAES);
     # with macOS 26C5035r AKS selector completion and per-user keybag handling (ported
     # from UniXNU-caihong PadKeyStoreDeviceState.inc & PadKeyStoreConfiguration.inc).
     orig_aks = (aks_dir / 'NativeKeyStoreEvents.cpp').read_text()
-    aks_noop_anchor = 'case 0: case 4: case 5: case 9: case 12: case 13: case 26: case 27: case 55: case 101: case 102: case kSelCacheFlow:'
-    aks_state_anchor = '        case kSelExtendedDeviceState: {\n            if (args->scalarInputCount > 1 || args->scalarOutputCount != 0) { rc = kIOReturnBadArgument; break; }\n'
-    aks_default_anchor = '        default: break;\n        }\n        native_aks_call(selector, (int32_t)rc);'
-    for label, anchor in (('noop', aks_noop_anchor), ('device_state', aks_state_anchor), ('default', aks_default_anchor)):
+    # Framework 24d4779 AppleKeyStoreState already implements most of what this
+    # script used to inject: selector 8/9/32 lock/unlock, 31 GetConfiguration,
+    # 35 extended-state per-user handling, 107 SE-support query, and
+    # writeOutput prepare/complete around the OOL descriptor copy. Remaining
+    # tb710fu-specific injections: selector 100 as a no-op success, and the
+    # 102 arm / 103 query notify-state pair (102 is a plain no-op upstream).
+    aks_noop_anchor = 'case 0: case 4: case 5: case 12: case 13: case 26: case 27: case 55: case 101: case 102: case kSelCacheFlow:'
+    aks_default_anchor = '        default: break;\n        }\n        uint32_t reportedInCount ='
+    for label, anchor in (('noop', aks_noop_anchor), ('default', aks_default_anchor)):
         if orig_aks.count(anchor) != 1:
             raise SystemExit(f'NativeKeyStoreEvents.cpp {label} anchor changed')
     patched_aks = orig_aks.replace(
         aks_noop_anchor,
-        'case 0: case 4: case 5: case 8: case 9: case 12: case 13: case 26: case 27: case 32: case 55: case 100: case 101: case kSelCacheFlow:',
-        1,
-    ).replace(
-        aks_state_anchor,
-        '        case kSelExtendedDeviceState: {\n'
-        '            if (args->scalarInputCount > 1 || args->scalarOutputCount != 0) { rc = kIOReturnBadArgument; break; }\n'
-        '            if (args->scalarInputCount == 1 && args->scalarInput) {\n'
-        '                const int32_t handle = static_cast<int32_t>(args->scalarInput[0]);\n'
-        '                if (handle != 0 && handle != -2 && handle != -3) {\n'
-        '                    rc = kIOReturnNotFound;\n'
-        '                    break;\n'
-        '                }\n'
-        '            }\n',
+        'case 0: case 4: case 5: case 12: case 13: case 26: case 27: case 55: case 100: case 101: case kSelCacheFlow:',
         1,
     ).replace(
         aks_default_anchor,
-        '        case 31: {\n'
-        '            if (args->scalarInputCount != 1 || !args->scalarInput || args->scalarOutputCount != 0 ||\n'
-        '                args->structureInputSize != 0 || args->structureInputDescriptor) {\n'
-        '                rc = kIOReturnBadArgument;\n'
-        '                break;\n'
-        '            }\n'
-        '            /* DER SET { SEQUENCE { UTF8String "gp", INTEGER 0 } }\n'
-        '             * MobileKeyBag maps wire key "gp" to kMKBConfigGracePeriod ("GracePeriod");\n'
-        '             * an empty SET causes LockScreen.appex fetchDeviceGracePeriod() to trap. */\n'
-        '            static constexpr uint8_t defaultCfg[] = {\n'
-        '                0x31, 0x09,\n'
-        '                0x30, 0x07,\n'
-        '                0x0c, 0x02, \'g\', \'p\',\n'
-        '                0x02, 0x01, 0x00,\n'
-        '            };\n'
-        '            rc = writeOutput(args, defaultCfg, sizeof(defaultCfg));\n'
-        '            break;\n'
-        '        }\n'
         '        case 102:\n'
         '            __atomic_store_n(&sNotifyStateArmed, 1u, __ATOMIC_RELEASE);\n'
         '            args->scalarOutputCount = 0;\n'
@@ -388,53 +254,11 @@ extern "C" IOService *native_aes_allocate(void) { return OSTypeAlloc(NativeAES);
         '            args->scalarOutputCount = 1;\n'
         '            rc = kIOReturnSuccess;\n'
         '            break;\n'
-        '        case 107:\n'
-        '            if (args->scalarInputCount != 0 || args->scalarOutputCount != 1 || !args->scalarOutput) { rc = kIOReturnBadArgument; break; }\n'
-        '            args->scalarOutput[0] = 0;\n'
-        '            rc = kIOReturnSuccess;\n'
-        '            break;\n'
         '        default: break;\n'
         '        }\n'
-        '        native_aks_call(selector, (int32_t)rc);',
+        '        uint32_t reportedInCount =',
         1,
     )
-    # Wire the out-of-line structure output descriptor around the copy.
-    #
-    # IOUserClient::is_io_connect_method() builds this descriptor with
-    #   IOMemoryDescriptor::withAddressRange(ool_output, *ool_output_size, kIODirectionIn, current_task())
-    # so it is a kIOMemoryTypeVirtual descriptor over the *calling task's* memory and carries
-    # kIOMemoryAsReference. Only kernel_task descriptors get kIOMemoryAutoPrepare
-    # (IOGeneralMemoryDescriptor::initWithRanges); a user task's descriptor therefore arrives with
-    # _wireCount == 0. IOMemoryDescriptor::writeBytes() resolves segments through
-    # getPhysicalSegment(kIOMemoryMapperNone), which reaches
-    # IOGeneralMemoryDescriptor::dmaCommandOperation() and panics there with
-    # "IOGMD: not wired for the IODMACommand". The header contract for writeBytes is explicit that
-    # the descriptor must already be prepared, so prepare/complete it here and honour both results.
-    aks_writeout_anchor = (
-        '    if (args->structureOutputDescriptor) {\n'
-        '        if (n > args->structureOutputDescriptor->getLength()) return kIOReturnNoSpace;\n'
-        '        args->structureOutputDescriptor->writeBytes(0, data, n);\n'
-        '        args->structureOutputDescriptorSize = (uint32_t)n;\n'
-        '        return kIOReturnSuccess;\n'
-        '    }\n'
-    )
-    if patched_aks.count(aks_writeout_anchor) != 1:
-        raise SystemExit('NativeKeyStoreEvents.cpp writeOutput anchor changed')
-    patched_aks = patched_aks.replace(
-        aks_writeout_anchor,
-        '    if (args->structureOutputDescriptor) {\n'
-        '        if (n > args->structureOutputDescriptor->getLength()) return kIOReturnNoSpace;\n'
-        '        IOReturn wireResult = args->structureOutputDescriptor->prepare(kIODirectionIn);\n'
-        '        if (wireResult != kIOReturnSuccess) return wireResult;\n'
-        '        IOByteCount wrote = args->structureOutputDescriptor->writeBytes(0, data, n);\n'
-        '        args->structureOutputDescriptor->complete(kIODirectionIn);\n'
-        '        if (wrote != n) return kIOReturnNoSpace;\n'
-        '        args->structureOutputDescriptorSize = (uint32_t)n;\n'
-        '        return kIOReturnSuccess;\n'
-        '    }\n',
-        1,
-    )
-
     aks_cls_anchor = 'class AppleKeyStoreUserClient final : public IOUserClient {'
     if patched_aks.count(aks_cls_anchor) != 1:
         raise SystemExit('NativeKeyStoreEvents.cpp class anchor changed')
