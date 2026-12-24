@@ -2,10 +2,13 @@ diff --git a/security/mac_file.c b/security/mac_file.c
 index 8e4e4d1..c7e3f19 100644
 --- a/security/mac_file.c
 +++ b/security/mac_file.c
-@@ -44,6 +44,32 @@
+@@ -44,9 +44,35 @@
  #include <sys/vnode_internal.h>
  #include <sys/file.h>
  #include <sys/file_internal.h>
+ #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+ #include <sys/mman.h>
+ #endif
 +#include <sys/codesign.h>
 +#include <pexpert/pexpert.h>
 +#include <string.h>
