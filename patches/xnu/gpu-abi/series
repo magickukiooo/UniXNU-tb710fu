@@ -4,6 +4,5 @@
 0002-tb710fu-scanout-writecombine.patch
 0003-tb710fu-bindfs-rootless-label.patch
 0004-tb710fu-smp-secondary-ttbr-clean.patch
-0005-tb710fu-workloop-and-pmap-batch.patch
 0006-tb710fu-verified-cryptex-auth.patch
 0007-tb710fu-cpu-idle.patch
